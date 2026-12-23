@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+**/Data/
+**/.env
+**/.env.*
+.git/
+.vs/
+.vscode/
+.idea/
+README.md
