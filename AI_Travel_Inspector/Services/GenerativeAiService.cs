@@ -3,16 +3,18 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using AI_Travel_Inspector.Models;
-using OpenAI.Responses;
-
-#pragma warning disable OPENAI001
+using OpenAI;
+using OpenAI.Chat;
 
 namespace AI_Travel_Inspector.Services;
 
 public class GenerativeAiService
 {
-    private readonly ResponsesClient _client;
-    private readonly string _deployment;
+    private const int MaxDocumentCharacters = 12_000;
+    private const int MaxChatDocumentCharacters = 15_000;
+
+    private readonly ChatClient _client;
+    private readonly int? _maxInputCharacters;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -68,40 +70,45 @@ public class GenerativeAiService
             ?? throw new InvalidOperationException("OPENAI_ENDPOINT is missing from .env");
         var key = Environment.GetEnvironmentVariable("OPENAI_KEY")
             ?? throw new InvalidOperationException("OPENAI_KEY is missing from .env");
-        _deployment = Environment.GetEnvironmentVariable("OPENAI_DEPLOYMENT")
+        var deployment = Environment.GetEnvironmentVariable("OPENAI_DEPLOYMENT")
             ?? throw new InvalidOperationException("OPENAI_DEPLOYMENT is missing from .env");
 
-        var options = new ResponsesClientOptions
+        var maxInput = Environment.GetEnvironmentVariable("OPENAI_MAX_INPUT_CHARS");
+        if (!string.IsNullOrWhiteSpace(maxInput))
+        {
+            if (!int.TryParse(maxInput, out var limit) || limit <= 0)
+                throw new InvalidOperationException("OPENAI_MAX_INPUT_CHARS must be a positive number");
+            _maxInputCharacters = limit;
+        }
+
+        var options = new OpenAIClientOptions
         {
             Endpoint = new Uri(endpoint)
         };
 
-        _client = new ResponsesClient(new ApiKeyCredential(key), options);
+        _client = new ChatClient(deployment, new ApiKeyCredential(key), options);
     }
 
     public async Task<TravelPlan> BuildPlanAsync(IReadOnlyList<TravelDocument> documents)
     {
-        var input = new List<ResponseItem>
+        var messages = new List<ChatMessage>
         {
-            ResponseItem.CreateUserMessageItem(BuildPlanPrompt(documents)),
+            new SystemChatMessage(PlanSystemPrompt),
+            new UserChatMessage(BuildPlanPrompt(documents)),
         };
 
-        var options = new CreateResponseOptions(_deployment, input)
+        var options = new ChatCompletionOptions
         {
-            Instructions = PlanSystemPrompt,
-            TextOptions = new ResponseTextOptions
-            {
-                TextFormat = ResponseTextFormat.CreateJsonSchemaFormat(
-                    jsonSchemaFormatName: "travel_plan",
-                    jsonSchema: PlanSchemaData,
-                    jsonSchemaFormatDescription: "A structured travel plan extracted from booking documents",
-                    jsonSchemaIsStrict: true),
-            },
+            ResponseFormat = ChatResponseFormat.CreateJsonSchemaFormat(
+                jsonSchemaFormatName: "travel_plan",
+                jsonSchema: PlanSchemaData,
+                jsonSchemaFormatDescription: "A structured travel plan extracted from booking documents",
+                jsonSchemaIsStrict: true),
         };
 
-        ResponseResult response = await _client.CreateResponseAsync(options);
+        ChatCompletion completion = await _client.CompleteChatAsync(messages, options);
 
-        var json = ExtractJson(response.GetOutputText());
+        var json = ExtractJson(GetText(completion));
         var dto = JsonSerializer.Deserialize<PlanDto>(json, JsonOptions)
             ?? throw new InvalidOperationException("Could not parse the AI's JSON response.");
 
@@ -115,31 +122,66 @@ public class GenerativeAiService
         string userMessage,
         IReadOnlyList<ChatTurn> history)
     {
-        var input = new List<ResponseItem>();
+        var messages = new List<ChatMessage> { new SystemChatMessage(BuildChatSystemPrompt(plan)) };
 
-        foreach (var turn in history)
+        foreach (var turn in LimitHistory(history))
         {
             if (string.IsNullOrWhiteSpace(turn.Content))
                 continue;
 
             if (turn.Role == "user")
-                input.Add(ResponseItem.CreateUserMessageItem(turn.Content));
+                messages.Add(new UserChatMessage(turn.Content));
             else if (turn.Role == "assistant")
-                input.Add(ResponseItem.CreateAssistantMessageItem(turn.Content, []));
+                messages.Add(new AssistantChatMessage(turn.Content));
         }
 
-        input.Add(ResponseItem.CreateUserMessageItem(userMessage));
+        messages.Add(new UserChatMessage(userMessage));
 
-        var options = new CreateResponseOptions(_deployment, input)
-        {
-            Instructions = BuildChatSystemPrompt(plan),
-        };
-
-        ResponseResult response = await _client.CreateResponseAsync(options);
-        return response.GetOutputText();
+        ChatCompletion completion = await _client.CompleteChatAsync(messages);
+        return GetText(completion);
     }
 
-    private static string BuildPlanPrompt(IReadOnlyList<TravelDocument> documents)
+    private static string GetText(ChatCompletion completion)
+    {
+        var text = string.Concat(completion.Content.Select(part => part.Text));
+        return string.IsNullOrWhiteSpace(text)
+            ? throw new InvalidOperationException("The AI returned an empty response.")
+            : text;
+    }
+
+    private IReadOnlyList<ChatTurn> LimitHistory(IReadOnlyList<ChatTurn> history)
+    {
+        if (_maxInputCharacters is null)
+            return history;
+
+        var remaining = _maxInputCharacters.Value / 3;
+        return history
+            .Reverse()
+            .TakeWhile(turn => (remaining -= turn.Content.Length) >= 0)
+            .Reverse()
+            .ToList();
+    }
+
+    private int GetDocumentLimit(IReadOnlyList<TravelDocument> documents)
+    {
+        if (_maxInputCharacters is null)
+            return MaxDocumentCharacters;
+
+        var remaining = _maxInputCharacters.Value;
+        var lengths = documents.Select(document => document.Text.Length).Order().ToList();
+
+        for (var i = 0; i < lengths.Count; i++)
+        {
+            var share = remaining / (lengths.Count - i);
+            if (lengths[i] > share)
+                return Math.Min(share, MaxDocumentCharacters);
+            remaining -= lengths[i];
+        }
+
+        return MaxDocumentCharacters;
+    }
+
+    private string BuildPlanPrompt(IReadOnlyList<TravelDocument> documents)
     {
         var builder = new StringBuilder();
         builder.AppendLine("Below is the raw text of one or more travel booking documents ");
@@ -153,17 +195,18 @@ public class GenerativeAiService
         builder.AppendLine();
         builder.AppendLine("--- DOCUMENTS ---");
 
+        var documentLimit = GetDocumentLimit(documents);
         foreach (var doc in documents)
         {
             builder.AppendLine();
             builder.AppendLine($"=== {doc.FileName} ===");
-            builder.AppendLine(Truncate(doc.Text, 12_000));
+            builder.AppendLine(Truncate(doc.Text, documentLimit));
         }
 
         return builder.ToString();
     }
 
-    private static string BuildChatSystemPrompt(TravelPlan plan)
+    private string BuildChatSystemPrompt(TravelPlan plan)
     {
         var builder = new StringBuilder();
         builder.AppendLine("You are a friendly, helpful travel assistant.");
@@ -218,7 +261,8 @@ public class GenerativeAiService
         {
             builder.AppendLine();
             builder.AppendLine("--- SOURCE DOCUMENTS (excerpt) ---");
-            builder.AppendLine(Truncate(raw, 15_000));
+            var limit = Math.Min(_maxInputCharacters / 2 ?? MaxChatDocumentCharacters, MaxChatDocumentCharacters);
+            builder.AppendLine(Truncate(raw, limit));
         }
 
         return builder.ToString();
