@@ -62,7 +62,7 @@ async function analyze() {
     setStatus(`⏳ Extracting "${file.name}"...`, false);
 
     try {
-      const response = await fetch("/api/analyze", {
+      const response = await apiFetch("/api/analyze", {
         method: "POST",
         body: formData,
       });
@@ -136,10 +136,10 @@ async function buildPlan() {
   const btn = document.getElementById("planBtn");
 
   btn.disabled = true;
-  setStatus("✨ Asking Azure OpenAI to summarize your trip...", false);
+  setStatus("✨ Asking the AI to summarize your trip...", false);
 
   try {
-    const response = await fetch("/api/travel", {
+    const response = await apiFetch("/api/travel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ documents }),
@@ -366,7 +366,7 @@ async function addEditFiles() {
     status.textContent = `⏳ Extracting "${file.name}"...`;
 
     try {
-      const response = await fetch("/api/analyze", {
+      const response = await apiFetch("/api/analyze", {
         method: "POST",
         body: formData,
       });
@@ -414,7 +414,7 @@ async function saveEdit() {
   status.textContent = "✨ Rebuilding the plan with the AI...";
 
   try {
-    const response = await fetch(`/api/travel/${currentPlan.id}`, {
+    const response = await apiFetch(`/api/travel/${currentPlan.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ documents: editDocuments }),
@@ -475,7 +475,7 @@ async function sendChat(e) {
   sendBtn.disabled = true;
 
   try {
-    const response = await fetch(`/api/travel/${currentPlan.id}/chat`, {
+    const response = await apiFetch(`/api/travel/${currentPlan.id}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
@@ -520,7 +520,7 @@ async function loadTrips() {
   const list = document.getElementById("travelList");
   let trips;
   try {
-    const response = await fetch("/api/travel");
+    const response = await apiFetch("/api/travel");
     if (!response.ok) throw new Error("Could not load saved trips.");
     trips = await response.json();
   } catch (err) {
@@ -577,7 +577,7 @@ async function loadTrips() {
       li.append(emoji, wrap, del);
 
       li.addEventListener("click", async () => {
-        const res = await fetch(`/api/travel/${trip.id}`);
+        const res = await apiFetch(`/api/travel/${trip.id}`);
         if (!res.ok) return;
         const plan = await res.json();
         currentPlan = plan;
@@ -608,7 +608,7 @@ async function clearChat() {
   if (!confirmed) return;
 
   try {
-    const response = await fetch(`/api/travel/${currentPlan.id}/chat`, {
+    const response = await apiFetch(`/api/travel/${currentPlan.id}/chat`, {
       method: "DELETE",
     });
     if (!response.ok) throw new Error("Could not clear the chat.");
@@ -630,7 +630,7 @@ async function deleteTrip(id, title) {
   if (!confirmed) return;
 
   try {
-    const response = await fetch(`/api/travel/${id}`, { method: "DELETE" });
+    const response = await apiFetch(`/api/travel/${id}`, { method: "DELETE" });
     if (!response.ok) throw new Error("Could not delete the trip.");
   } catch (err) {
     setStatus("❌ " + err.message, true);
@@ -726,4 +726,114 @@ function formatDateTime(value) {
       });
 }
 
-loadTrips();
+let isRegisterMode = false;
+let registrationCodeRequired = false;
+
+async function apiFetch(url, options) {
+  const response = await fetch(url, options);
+  if (response.status === 401) {
+    showAuth();
+    throw new Error("Please log in again.");
+  }
+  return response;
+}
+
+function showAuth() {
+  document.getElementById("appLayout").hidden = true;
+  document.getElementById("account").hidden = true;
+  document.getElementById("authCard").hidden = false;
+}
+
+function setAuthMode(registerMode) {
+  isRegisterMode = registerMode;
+  const label = registerMode ? "Create Account" : "Log In";
+  const passwordInput = document.getElementById("authPassword");
+
+  document.getElementById("authTitle").textContent = label;
+  document.getElementById("authSubmitBtn").textContent = label;
+  document.getElementById("authToggleBtn").textContent = registerMode
+    ? "I already have an account"
+    : "Create an account";
+  document.getElementById("authStatus").textContent = "";
+
+  passwordInput.autocomplete = registerMode
+    ? "new-password"
+    : "current-password";
+  passwordInput.minLength = registerMode ? 8 : 0;
+
+  const showCode = registerMode && registrationCodeRequired;
+  document.getElementById("authCodeField").hidden = !showCode;
+  document.getElementById("authCode").required = showCode;
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const btn = document.getElementById("authSubmitBtn");
+  const status = document.getElementById("authStatus");
+
+  btn.disabled = true;
+  status.textContent = "";
+
+  try {
+    const response = await fetch(
+      isRegisterMode ? "/api/auth/register" : "/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("authUsername").value,
+          password: document.getElementById("authPassword").value,
+          code: document.getElementById("authCode").value,
+        }),
+      },
+    );
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || "Could not log in.");
+    }
+    location.reload();
+  } catch (err) {
+    status.textContent = "❌ " + err.message;
+    btn.disabled = false;
+  }
+}
+
+async function logout() {
+  try {
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (!response.ok) throw new Error("Could not log out.");
+    location.reload();
+  } catch (err) {
+    setStatus("❌ " + err.message, true);
+  }
+}
+
+async function start() {
+  try {
+    const response = await fetch("/api/auth/me");
+    if (!response.ok) throw new Error("Could not reach the server.");
+    const data = await response.json();
+    registrationCodeRequired = data.registrationCodeRequired;
+
+    if (!data.username) {
+      showAuth();
+      return;
+    }
+
+    document.getElementById("accountName").textContent = data.username;
+    document.getElementById("account").hidden = false;
+    document.getElementById("appLayout").hidden = false;
+    loadTrips();
+  } catch (err) {
+    showAuth();
+    document.getElementById("authStatus").textContent = "❌ " + err.message;
+  }
+}
+
+document.getElementById("authForm").addEventListener("submit", submitAuth);
+document.getElementById("logoutBtn").addEventListener("click", logout);
+document
+  .getElementById("authToggleBtn")
+  .addEventListener("click", () => setAuthMode(!isRegisterMode));
+
+start();

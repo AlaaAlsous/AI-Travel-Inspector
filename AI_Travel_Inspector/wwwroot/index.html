@@ -16,9 +16,66 @@
           your AI travel assistant below.
         </p>
       </div>
+      <div class="account" id="account" hidden>
+        <span class="account-name" id="accountName"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="logoutBtn">
+          Log Out
+        </button>
+      </div>
     </header>
 
-    <div class="layout">
+    <section class="panel auth-panel" id="authCard" hidden>
+      <h2 id="authTitle">Log In</h2>
+      <form id="authForm" class="auth-form">
+        <label for="authUsername">Username</label>
+        <input
+          type="text"
+          id="authUsername"
+          name="username"
+          class="text-input"
+          autocomplete="username"
+          autocapitalize="none"
+          maxlength="30"
+          required
+        />
+        <label for="authPassword">Password</label>
+        <input
+          type="password"
+          id="authPassword"
+          name="password"
+          class="text-input"
+          autocomplete="current-password"
+          maxlength="128"
+          required
+        />
+        <div id="authCodeField" class="auth-form" hidden>
+          <label for="authCode">Invite code</label>
+          <input
+            type="text"
+            id="authCode"
+            class="text-input"
+            autocomplete="off"
+          />
+        </div>
+        <button
+          type="submit"
+          class="btn btn-primary btn-block"
+          id="authSubmitBtn"
+        >
+          Log In
+        </button>
+      </form>
+      <p id="authStatus" class="status error" role="alert"></p>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm btn-block"
+        id="authToggleBtn"
+      >
+        Create an account
+      </button>
+    </section>
+
+    <div class="layout" id="appLayout" hidden>
       <aside class="col-left">
         <section class="panel">
           <h2>1 · Add files</h2>

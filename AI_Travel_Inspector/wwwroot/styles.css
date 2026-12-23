@@ -925,3 +925,58 @@ svg.icon {
 .trip-delete {
   color: var(--soft);
 }
+
+.layout[hidden],
+.account[hidden],
+.auth-form[hidden] {
+  display: none;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-shrink: 0;
+}
+
+.account-name {
+  color: var(--muted);
+  font-size: 0.85rem;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auth-panel {
+  max-width: 380px;
+  margin: 2rem auto 0;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.auth-form label {
+  color: var(--soft);
+  font-size: 0.85rem;
+  margin-top: 0.4rem;
+}
+
+.text-input {
+  width: 100%;
+  font-family: inherit;
+  font-size: 1rem;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 0.6rem 0.8rem;
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
