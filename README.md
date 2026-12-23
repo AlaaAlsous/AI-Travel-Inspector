@@ -1,15 +1,16 @@
 # AI Travel Inspector
 
 ![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4)
-![Azure Document Intelligence](https://img.shields.io/badge/Azure-Document%20Intelligence-0078D4)
-![Azure OpenAI](https://img.shields.io/badge/Azure-OpenAI-0078D4)
+![Tesseract OCR](https://img.shields.io/badge/OCR-Tesseract-5A5A5A)
+![Groq](https://img.shields.io/badge/AI-Groq-F55036)
+![Docker](https://img.shields.io/badge/Docker-2496ED)
 ![HTML5](https://img.shields.io/badge/HTML5-E34F26)
 ![CSS3](https://img.shields.io/badge/CSS3-1572B6)
 ![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E)
 
 AI Travel Inspector hjälper dig att samla resebokningar på ett ställe. Ladda upp
-flyg, hotell och aktivitetsdokument så läser Azure AI av innehållet och Azure
-OpenAI skapar en strukturerad resplan. Du kan sedan ställa frågor om resan i en
+flyg, hotell och aktivitetsdokument så läser appen av innehållet och en
+AI-modell skapar en strukturerad resplan. Du kan sedan ställa frågor om resan i en
 inbyggd chatt.
 
 ## Funktioner
@@ -19,6 +20,7 @@ inbyggd chatt.
 - Visar resan som en kronologisk tidslinje.
 - Sparar, öppnar, redigerar och tar bort resor.
 - Låter dig chatta om resan och rensa chatthistoriken.
+- Har konton med inloggning, där varje användare bara ser sina egna resor.
 - Fungerar på mobil och följer systemets ljusa eller mörka tema.
 
 Varje uppladdad fil får vara högst **20 MB**. Filer där OCR inte hittar läsbar
@@ -27,10 +29,12 @@ text kan inte användas.
 ## Förutsättningar
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- En Azure AI Document Intelligence-resurs
-- En Azure OpenAI-resurs med en deployad chattmodell
-
-Du behöver resursens endpoint och nyckel samt namnet på modellens deployment.
+- En API-nyckel till en AI-tjänst med OpenAI-kompatibelt API, till exempel
+  [Groq](https://console.groq.com/keys) som har en gratisnivå
+- För att läsa dokument, ett av följande:
+  - Docker (Poppler och Tesseract ingår i imagen)
+  - Poppler och Tesseract installerade lokalt
+  - En Azure AI Document Intelligence-resurs
 
 ## Kom igång
 
@@ -41,16 +45,18 @@ cd AI_Travel_Inspector
 Copy-Item .env.example .env
 ```
 
-Öppna `AI_Travel_Inspector\.env` och fyll i värdena för dina Azure-resurser:
+Öppna `AI_Travel_Inspector\.env` och fyll i din nyckel:
 
 ```dotenv
-DOCUMENT_ENDPOINT=https://<din-document-intelligence-resurs>.cognitiveservices.azure.com/
-DOCUMENT_KEY=<din-document-intelligence-nyckel>
-
-OPENAI_ENDPOINT=https://<din-openai-resurs>.openai.azure.com/
-OPENAI_KEY=<din-openai-nyckel>
-OPENAI_DEPLOYMENT=<namnet-på-din-modell-deployment>
+OPENAI_ENDPOINT=https://api.groq.com/openai/v1
+OPENAI_KEY=<din-nyckel>
+OPENAI_DEPLOYMENT=openai/gpt-oss-120b
+OPENAI_MAX_INPUT_CHARS=12000
 ```
+
+`OPENAI_MAX_INPUT_CHARS` är valfri och begränsar hur mycket dokumenttext som
+skickas per anrop, eftersom gratisnivåer har låga gränser. Vill du använda Azure
+AI Document Intelligence fyller du även i `DOCUMENT_ENDPOINT` och `DOCUMENT_KEY`.
 
 Starta appen från `AI_Travel_Inspector`:
 
@@ -76,10 +82,11 @@ mot originaldokumenten innan du förlitar dig på resplanen.
 
 ## Så fungerar det
 
-1. `DocumentAnalysisService` skickar filen till Azure AI Document Intelligence
-   och hämtar den extraherade texten.
-2. `GenerativeAiService` skickar dokumenttexten till Azure OpenAI via Responses
-   API och använder Structured Outputs för att få ett svar i resplanens JSON-
+1. `LocalDocumentAnalysisService` läser texten med Poppler, och med Tesseract när
+   filen är en bild eller en skannad PDF. Om `DOCUMENT_ENDPOINT` är ifylld
+   används i stället `DocumentAnalysisService` med Azure.
+2. `GenerativeAiService` skickar dokumenttexten till AI-tjänsten via Chat
+   Completions API och använder Structured Outputs för att få ett svar i resplanens JSON-
    format.
 3. Backend-koden mappar svaret till modellerna `TravelPlan`, `TripSegment`,
    `TravelDocument` och `ChatTurn`.
@@ -102,8 +109,8 @@ AI_Travel_Inspector/
 ├── Repositories/  JSON-baserad lagring
 ├── Services/      OCR- och AI-integration
 ├── wwwroot/       HTML, CSS och JavaScript
-├── Data/          Lokalt sparade resor
-├── .env.example   Mall för lokal Azure-konfiguration
+├── Data/          Lokalt sparade konton och resor
+├── .env.example   Mall för lokal konfiguration
 └── Program.cs     API-endpoints och appstart
 ```
 
@@ -117,6 +124,10 @@ API:t har bland annat följande endpoints:
 
 | Metod | Endpoint | Beskrivning |
 | --- | --- | --- |
+| `GET` | `/api/auth/me` | Visa inloggad användare |
+| `POST` | `/api/auth/register` | Skapa konto |
+| `POST` | `/api/auth/login` | Logga in |
+| `POST` | `/api/auth/logout` | Logga ut |
 | `POST` | `/api/analyze` | OCR på en uppladdad fil |
 | `GET` | `/api/travel` | Lista sparade resor |
 | `POST` | `/api/travel` | Skapa en resa från extraherade dokument |
@@ -126,22 +137,44 @@ API:t har bland annat följande endpoints:
 | `DELETE` | `/api/travel/{id}` | Ta bort en resa |
 | `DELETE` | `/api/travel/{id}/chat` | Rensa en resas chatthistorik |
 
+## Docker och Coolify
+
+```powershell
+docker build -t ai-travel-inspector .
+docker run --rm -p 8080:8080 --env-file AI_Travel_Inspector/.env -v travel-data:/app/Data ai-travel-inspector
+```
+
+I Coolify:
+
+1. Skapa appen från repot med build pack **Dockerfile** och port **8080**.
+2. Lägg till miljövariablerna `OPENAI_ENDPOINT`, `OPENAI_KEY`,
+   `OPENAI_DEPLOYMENT`, `OPENAI_MAX_INPUT_CHARS` och `REGISTRATION_CODE`.
+3. Lägg till en volym med sökvägen `/app/Data`, annars försvinner konton och
+   resor vid nästa deploy.
+4. Öppna appen via **https**. Inloggningen fungerar inte över vanlig http, förutom
+   på `localhost`.
+
 ## Data och säkerhet
 
-- Dokument skickas till Azure AI Document Intelligence för textutläsning.
-- Den extraherade texten skickas till Azure OpenAI för att skapa resplanen och
+- Dokument läses på den egna servern, om inte Azure har konfigurerats.
+- Den extraherade texten skickas till AI-tjänsten för att skapa resplanen och
   besvara chattfrågor.
 - Resor, dokumenttext och chatthistorik sparas lokalt i `Data\travel.json`.
 - Chatthistoriken är begränsad till de senaste 40 meddelandena per resa.
-- Appen har för närvarande ingen inloggning eller användarhantering. Kör den
-  lokalt och exponera den inte offentligt utan att först lägga till autentisering
-  och granska lagring och åtkomstskydd.
+- Lösenord sparas bara som hash i `Data\users.json`. Inloggningen ligger i en
+  HttpOnly-cookie som gäller i 14 dagar.
+- Inloggning och registrering är begränsade till 20 försök per 15 minuter och
+  IP-adress.
+- `REGISTRATION_CODE` är en inbjudningskod som krävs för att skapa konto. Är den
+  tom kan vem som helst registrera sig och använda AI-kvoten.
+- Glömda lösenord kan inte återställas i appen.
 
 ## Teknik
 
 - ASP.NET Core Minimal APIs på .NET 10
-- Azure AI Document Intelligence
-- Azure OpenAI Responses API
+- Poppler och Tesseract, eller Azure AI Document Intelligence
+- OpenAI-kompatibelt Chat Completions API, till exempel Groq
+- Docker
 - HTML, CSS och vanlig JavaScript
 
 ## Utvecklare
