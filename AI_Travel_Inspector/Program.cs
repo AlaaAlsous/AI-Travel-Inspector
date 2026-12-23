@@ -1,6 +1,12 @@
+using System.ClientModel;
+using System.Security.Claims;
+using System.Threading.RateLimiting;
 using AI_Travel_Inspector.Models;
 using AI_Travel_Inspector.Repositories;
 using AI_Travel_Inspector.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 
 DotNetEnv.Env.Load();
@@ -10,18 +16,97 @@ const int MaxChatHistoryTurns = 40;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddSingleton<DocumentAnalysisService>();
+if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOCUMENT_ENDPOINT")))
+    builder.Services.AddSingleton<IDocumentAnalysisService, LocalDocumentAnalysisService>();
+else
+    builder.Services.AddSingleton<IDocumentAnalysisService, DocumentAnalysisService>();
+
 builder.Services.AddSingleton<GenerativeAiService>();
 builder.Services.AddSingleton<ITravelRepository, JsonTravelRepository>();
+builder.Services.AddSingleton<IUserRepository, JsonUserRepository>();
+builder.Services.AddSingleton<AuthService>();
+
+// Stored with the trips, so users stay logged in after a new deploy.
+builder.Services.AddDataProtection()
+    .SetApplicationName("AI-Travel-Inspector")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "Data", "keys")));
+
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "travel-session";
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+        options.ExpireTimeSpan = TimeSpan.FromDays(14);
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+    });
+builder.Services.AddAuthorization();
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.OnRejected = async (context, token) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { error = "Too many attempts. Try again in a few minutes." }, token);
+    };
+    options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
+        GetClientAddress(context),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(15) }));
+});
 
 var app = builder.Build();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
 
-app.MapPost("/api/analyze", async (
+app.MapGet("/api/auth/me", (ClaimsPrincipal user, AuthService authService) => Results.Ok(new
+{
+    username = user.Identity?.Name,
+    registrationCodeRequired = authService.RegistrationCodeRequired,
+}));
+
+app.MapPost("/api/auth/register", async (AuthRequest request, AuthService authService, HttpContext context) =>
+{
+    var (user, error) = await authService.RegisterAsync(
+        request.Username ?? "", request.Password ?? "", request.Code ?? "");
+    if (user is null)
+        return Results.BadRequest(new { error });
+
+    await SignInAsync(context, user);
+    return Results.Ok(new { username = user.Username });
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/login", async (AuthRequest request, AuthService authService, HttpContext context) =>
+{
+    var user = await authService.LoginAsync(request.Username ?? "", request.Password ?? "");
+    if (user is null)
+        return Results.Json(new { error = "Wrong username or password." }, statusCode: StatusCodes.Status401Unauthorized);
+
+    await SignInAsync(context, user);
+    return Results.Ok(new { username = user.Username });
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/logout", async (HttpContext context) =>
+{
+    await context.SignOutAsync();
+    return Results.NoContent();
+});
+
+var api = app.MapGroup("/api").RequireAuthorization();
+
+api.MapPost("/analyze", async (
     IFormFile file,
-    DocumentAnalysisService documentService,
+    IDocumentAnalysisService documentService,
     ILogger<Program> logger) =>
 {
     if (file.Length == 0)
@@ -47,7 +132,7 @@ app.MapPost("/api/analyze", async (
 
     try
     {
-        var result = await documentService.ExtractTextAsync(stream);
+        var result = await documentService.ExtractTextAsync(stream, extension);
 
         if (string.IsNullOrWhiteSpace(result.Text))
             return Results.UnprocessableEntity(new
@@ -74,11 +159,12 @@ app.MapPost("/api/analyze", async (
     .DisableAntiforgery()
     .WithMetadata(new RequestSizeLimitAttribute(MaxDocumentSizeBytes + 1_048_576));
 
-app.MapPost("/api/travel", async (
+api.MapPost("/travel", async (
     PlanRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
-    ILogger<Program> logger) =>
+    ILogger<Program> logger,
+    ClaimsPrincipal user) =>
 {
     if (request.Documents is null || request.Documents.Count == 0)
         return Results.BadRequest(new { error = "No documents provided." });
@@ -89,6 +175,7 @@ app.MapPost("/api/travel", async (
     try
     {
         var plan = await generativeService.BuildPlanAsync(request.Documents);
+        plan.UserId = GetUserId(user);
         await repository.AddAsync(plan);
         return Results.Ok(plan);
     }
@@ -97,24 +184,25 @@ app.MapPost("/api/travel", async (
         logger.LogError(ex, "Could not build a trip plan");
         return Results.Problem(
             title: "Could not build the trip plan",
-            detail: "The trip plan could not be created. Check the service configuration and try again.",
+            detail: DescribeAiError(ex, "The trip plan could not be created. Check the service configuration and try again."),
             statusCode: StatusCodes.Status500InternalServerError);
     }
 }).DisableAntiforgery();
 
-app.MapPost("/api/travel/{id}/chat", async (
+api.MapPost("/travel/{id}/chat", async (
     string id,
     ChatRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
-    ILogger<Program> logger) =>
+    ILogger<Program> logger,
+    ClaimsPrincipal user) =>
 {
     if (string.IsNullOrWhiteSpace(request.Message))
         return Results.BadRequest(new { error = "Message is empty." });
     if (request.Message.Length > 4000)
         return Results.BadRequest(new { error = "Messages must be 4,000 characters or fewer." });
 
-    var plan = await repository.GetAsync(id);
+    var plan = await repository.GetAsync(GetUserId(user), id);
     if (plan is null)
         return Results.NotFound(new { error = "Trip not found." });
 
@@ -136,24 +224,25 @@ app.MapPost("/api/travel/{id}/chat", async (
         logger.LogError(ex, "Chat failed for trip {TripId}", id);
         return Results.Problem(
             title: "Chat failed",
-            detail: "The assistant could not respond. Check the service configuration and try again.",
+            detail: DescribeAiError(ex, "The assistant could not respond. Check the service configuration and try again."),
             statusCode: StatusCodes.Status500InternalServerError);
     }
 }).DisableAntiforgery();
 
-app.MapPut("/api/travel/{id}", async (
+api.MapPut("/travel/{id}", async (
     string id,
     PlanRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
-    ILogger<Program> logger) =>
+    ILogger<Program> logger,
+    ClaimsPrincipal user) =>
 {
     if (request.Documents is null || request.Documents.Count == 0)
         return Results.BadRequest(new { error = "No documents provided." });
     if (request.Documents.Any(document => document is null || string.IsNullOrWhiteSpace(document.Text)))
         return Results.BadRequest(new { error = "Each document must contain extracted text." });
 
-    var existing = await repository.GetAsync(id);
+    var existing = await repository.GetAsync(GetUserId(user), id);
     if (existing is null)
         return Results.NotFound(new { error = "Trip not found." });
 
@@ -162,6 +251,7 @@ app.MapPut("/api/travel/{id}", async (
         var plan = await generativeService.BuildPlanAsync(request.Documents);
 
         plan.Id = existing.Id;
+        plan.UserId = existing.UserId;
         plan.CreatedAt = existing.CreatedAt;
         plan.ChatHistory = existing.ChatHistory;
 
@@ -173,14 +263,14 @@ app.MapPut("/api/travel/{id}", async (
         logger.LogError(ex, "Could not rebuild trip plan for {TripId}", id);
         return Results.Problem(
             title: "Could not rebuild the trip plan",
-            detail: "The trip plan could not be updated. Check the service configuration and try again.",
+            detail: DescribeAiError(ex, "The trip plan could not be updated. Check the service configuration and try again."),
             statusCode: StatusCodes.Status500InternalServerError);
     }
 }).DisableAntiforgery();
 
-app.MapDelete("/api/travel/{id}/chat", async (string id, ITravelRepository repository) =>
+api.MapDelete("/travel/{id}/chat", async (string id, ITravelRepository repository, ClaimsPrincipal user) =>
 {
-    var plan = await repository.GetAsync(id);
+    var plan = await repository.GetAsync(GetUserId(user), id);
     if (plan is null)
         return Results.NotFound(new { error = "Trip not found." });
 
@@ -189,27 +279,54 @@ app.MapDelete("/api/travel/{id}/chat", async (string id, ITravelRepository repos
     return Results.NoContent();
 });
 
-app.MapGet("/api/travel", async (ITravelRepository repository) =>
+api.MapGet("/travel", async (ITravelRepository repository, ClaimsPrincipal user) =>
 {
-    var plans = await repository.GetAllAsync();
+    var plans = await repository.GetAllAsync(GetUserId(user));
     return Results.Ok(plans);
 });
 
-app.MapGet("/api/travel/{id}", async (string id, ITravelRepository repository) =>
+api.MapGet("/travel/{id}", async (string id, ITravelRepository repository, ClaimsPrincipal user) =>
 {
-    var plan = await repository.GetAsync(id);
+    var plan = await repository.GetAsync(GetUserId(user), id);
     return plan is null
         ? Results.NotFound(new { error = "Trip not found." })
         : Results.Ok(plan);
 });
 
-app.MapDelete("/api/travel/{id}", async (string id, ITravelRepository repository) =>
+api.MapDelete("/travel/{id}", async (string id, ITravelRepository repository, ClaimsPrincipal user) =>
 {
-    await repository.DeleteAsync(id);
+    await repository.DeleteAsync(GetUserId(user), id);
     return Results.NoContent();
 });
 
 app.Run();
+
+static string GetUserId(ClaimsPrincipal user)
+    => user.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? throw new InvalidOperationException("The user has no id.");
+
+// Behind Cloudflare Tunnel every connection comes from the proxy, so the visitor's address is in this header.
+static string GetClientAddress(HttpContext context)
+    => context.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
+        ?? context.Connection.RemoteIpAddress?.ToString()
+        ?? "unknown";
+
+static Task SignInAsync(HttpContext context, User user)
+    => context.SignInAsync(
+        AuthService.CreatePrincipal(user),
+        new AuthenticationProperties { IsPersistent = true });
+
+static string DescribeAiError(Exception ex, string fallback)
+    => ex is ClientResultException { Status: 413 or 429 }
+        ? "The AI service's usage limit was reached. Wait a minute and try again."
+        : fallback;
+
+public class AuthRequest
+{
+    public string? Username { get; set; }
+    public string? Password { get; set; }
+    public string? Code { get; set; }
+}
 
 public class PlanRequest
 {

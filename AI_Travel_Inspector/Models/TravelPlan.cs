@@ -3,6 +3,7 @@ namespace AI_Travel_Inspector.Models;
 public class TravelPlan
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
+    public string UserId { get; set; } = "";
     public string Title { get; set; } = "";
     public string Destination { get; set; } = "";
     public DateTime? StartDate { get; set; }

@@ -3,7 +3,7 @@ using Azure.AI.DocumentIntelligence;
 
 namespace AI_Travel_Inspector.Services;
 
-public class DocumentAnalysisService
+public class DocumentAnalysisService : IDocumentAnalysisService
 {
     private readonly DocumentIntelligenceClient _client;
 
@@ -19,7 +19,7 @@ public class DocumentAnalysisService
             new AzureKeyCredential(key)
         );
     }
-    public async Task<DocumentTextResult> ExtractTextAsync(Stream fileStream)
+    public async Task<DocumentTextResult> ExtractTextAsync(Stream fileStream, string extension)
     {
         using var memory = new MemoryStream();
         await fileStream.CopyToAsync(memory);
@@ -37,5 +37,3 @@ public class DocumentAnalysisService
             PageCount: result.Pages.Count);
     }
 }
-
-public record DocumentTextResult(string Text, int PageCount);

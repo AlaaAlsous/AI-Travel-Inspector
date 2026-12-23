@@ -16,20 +16,20 @@ public class JsonTravelRepository : ITravelRepository
         _filePath = Path.Combine(dataDirectory, "travel.json");
     }
 
-    public async Task<List<TravelPlan>> GetAllAsync()
+    public async Task<List<TravelPlan>> GetAllAsync(string userId)
     {
         await _lock.WaitAsync();
-        try { return await LoadAsync(); }
+        try { return (await LoadAsync()).Where(x => x.UserId == userId).ToList(); }
         finally { _lock.Release(); }
     }
 
-    public async Task<TravelPlan?> GetAsync(string id)
+    public async Task<TravelPlan?> GetAsync(string userId, string id)
     {
         await _lock.WaitAsync();
         try
         {
             var plans = await LoadAsync();
-            return plans.FirstOrDefault(x => x.Id == id);
+            return plans.FirstOrDefault(x => x.Id == id && x.UserId == userId);
         }
         finally { _lock.Release(); }
     }
@@ -52,7 +52,7 @@ public class JsonTravelRepository : ITravelRepository
         try
         {
             var plans = await LoadAsync();
-            var index = plans.FindIndex(x => x.Id == plan.Id);
+            var index = plans.FindIndex(x => x.Id == plan.Id && x.UserId == plan.UserId);
             if (index >= 0)
                 plans[index] = plan;
             await SaveAsync(plans);
@@ -60,13 +60,13 @@ public class JsonTravelRepository : ITravelRepository
         finally { _lock.Release(); }
     }
 
-    public async Task DeleteAsync(string id)
+    public async Task DeleteAsync(string userId, string id)
     {
         await _lock.WaitAsync();
         try
         {
             var plans = await LoadAsync();
-            plans.RemoveAll(x => x.Id == id);
+            plans.RemoveAll(x => x.Id == id && x.UserId == userId);
             await SaveAsync(plans);
         }
         finally { _lock.Release(); }
