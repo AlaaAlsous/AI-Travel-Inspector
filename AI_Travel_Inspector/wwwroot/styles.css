@@ -980,3 +980,12 @@ svg.icon {
   outline: none;
   border-color: var(--accent);
 }
+
+@media (display-mode: standalone) {
+  body {
+    padding: calc(1rem + env(safe-area-inset-top))
+      calc(0.8rem + env(safe-area-inset-right))
+      calc(2rem + env(safe-area-inset-bottom))
+      calc(0.8rem + env(safe-area-inset-left));
+  }
+}

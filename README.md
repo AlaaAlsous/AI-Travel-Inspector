@@ -21,6 +21,7 @@ inbyggd chatt.
 - Sparar, öppnar, redigerar och tar bort resor.
 - Låter dig chatta om resan och rensa chatthistoriken.
 - Har konton med inloggning, där varje användare bara ser sina egna resor.
+- Kan installeras som app på mobil och dator.
 - Fungerar på mobil och följer systemets ljusa eller mörka tema.
 
 Varje uppladdad fil får vara högst **20 MB**. Filer där OCR inte hittar läsbar
