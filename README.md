@@ -22,7 +22,8 @@ inbyggd chatt.
 - Låter dig chatta om resan och rensa chatthistoriken.
 - Har konton med inloggning, där varje användare bara ser sina egna resor.
 - Kan installeras som app på mobil och dator.
-- Fungerar på mobil och följer systemets ljusa eller mörka tema.
+- Fungerar på mobil och har ljust och mörkt tema. Temat följer systemet tills du
+  väljer själv med knappen.
 
 Varje uppladdad fil får vara högst **20 MB**. Filer där OCR inte hittar läsbar
 text kan inte användas.

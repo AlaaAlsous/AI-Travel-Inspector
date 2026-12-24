@@ -228,19 +228,19 @@ function renderSegment(seg) {
   const item = document.createElement("div");
   item.className = "segment";
 
-  const head = document.createElement("div");
-  head.className = "segment-head";
+  const body = document.createElement("div");
+  body.className = "segment-body";
 
   const emoji = document.createElement("span");
   emoji.className = "segment-emoji";
   emoji.textContent = SEGMENT_EMOJI[seg.type] || "📍";
 
-  const title = document.createElement("span");
+  const title = document.createElement("div");
   title.className = "segment-title";
   title.textContent = seg.title || seg.type || "Item";
 
-  head.append(emoji, title);
-  item.appendChild(head);
+  body.appendChild(title);
+  item.append(emoji, body);
 
   const metaParts = [];
   if (seg.start) metaParts.push(formatDateTime(seg.start));
@@ -251,15 +251,19 @@ function renderSegment(seg) {
   if (metaParts.length) {
     const meta = document.createElement("div");
     meta.className = "segment-meta";
-    meta.textContent = metaParts.join("   ·   ");
-    item.appendChild(meta);
+    metaParts.forEach((part) => {
+      const span = document.createElement("span");
+      span.textContent = part;
+      meta.appendChild(span);
+    });
+    body.appendChild(meta);
   }
 
   if (seg.details) {
     const details = document.createElement("div");
     details.className = "segment-details";
     details.textContent = seg.details;
-    item.appendChild(details);
+    body.appendChild(details);
   }
 
   container.appendChild(item);
@@ -829,6 +833,16 @@ async function start() {
     document.getElementById("authStatus").textContent = "❌ " + err.message;
   }
 }
+
+document.getElementById("themeBtn").addEventListener("click", () => {
+  const isLight = document.documentElement.dataset.theme === "light";
+  localStorage.setItem("theme", isLight ? "dark" : "light");
+  applyTheme();
+});
+matchMedia("(prefers-color-scheme: light)").addEventListener(
+  "change",
+  applyTheme,
+);
 
 document.getElementById("authForm").addEventListener("submit", submitAuth);
 document.getElementById("logoutBtn").addEventListener("click", logout);
