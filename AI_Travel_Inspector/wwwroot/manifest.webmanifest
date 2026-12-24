@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "AI Travel Inspector",
-  "short_name": "Travel",
+  "short_name": "Travel Inspector",
   "description": "Collect your travel bookings and chat about your trip",
   "start_url": "/",
   "scope": "/",
