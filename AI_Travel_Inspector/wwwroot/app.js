@@ -666,7 +666,6 @@ function showConfirmModal(title, message, confirmLabel) {
 
     const onKey = (event) => {
       if (event.key === "Escape") close(false);
-      else if (event.key === "Enter") close(true);
     };
 
     const close = (result) => {
