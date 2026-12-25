@@ -13,7 +13,7 @@ public class LocalDocumentAnalysisService : IDocumentAnalysisService
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
 
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private readonly string _languages = Environment.GetEnvironmentVariable("OCR_LANGUAGES") ?? "eng+swe";
+    private readonly string _languages = Environment.GetEnvironmentVariable("OCR_LANGUAGES") ?? "swe+eng";
 
     public async Task<DocumentTextResult> ExtractTextAsync(Stream fileStream, string extension)
     {
