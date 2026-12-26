@@ -66,7 +66,7 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
-    // Browsers and Cloudflare check for a newer version, so a deploy is visible at once.
+    // Browsers and proxies check for a newer version, so a deploy is visible at once.
     OnPrepareResponse = context => context.Context.Response.Headers.CacheControl = "no-cache",
 });
 app.UseAuthentication();
@@ -309,7 +309,7 @@ static string GetUserId(ClaimsPrincipal user)
     => user.FindFirstValue(ClaimTypes.NameIdentifier)
         ?? throw new InvalidOperationException("The user has no id.");
 
-// Behind Cloudflare Tunnel every connection comes from the proxy, so the visitor's address is in this header.
+// Behind a proxy every connection comes from the proxy, so the visitor's address is in this header.
 static string GetClientAddress(HttpContext context)
     => context.Request.Headers["CF-Connecting-IP"].FirstOrDefault()
         ?? context.Connection.RemoteIpAddress?.ToString()

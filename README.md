@@ -139,22 +139,21 @@ API:t har bland annat följande endpoints:
 | `DELETE` | `/api/travel/{id}` | Ta bort en resa |
 | `DELETE` | `/api/travel/{id}/chat` | Rensa en resas chatthistorik |
 
-## Docker och Coolify
+## Docker
 
 ```powershell
 docker build -t ai-travel-inspector .
 docker run --rm -p 8080:8080 --env-file AI_Travel_Inspector/.env -v travel-data:/app/Data ai-travel-inspector
 ```
 
-I Coolify:
+Appen lyssnar på port **8080**.
 
-1. Skapa appen från repot med build pack **Dockerfile** och port **8080**.
-2. Lägg till miljövariablerna `OPENAI_ENDPOINT`, `OPENAI_KEY`,
-   `OPENAI_DEPLOYMENT`, `OPENAI_MAX_INPUT_CHARS` och `REGISTRATION_CODE`.
-3. Lägg till en volym med sökvägen `/app/Data`, annars försvinner konton och
-   resor vid nästa deploy.
-4. Öppna appen via **https**. Inloggningen fungerar inte över vanlig http, förutom
-   på `localhost`.
+- `REGISTRATION_CODE` läggs till i `.env` om det ska krävas en inbjudningskod för
+  att skapa konto.
+- Volymen `/app/Data` behövs, annars försvinner konton och resor när containern
+  byts ut.
+- Öppna appen via **https**. Inloggningen fungerar inte över vanlig http, förutom
+  på `localhost`.
 
 ## Data och säkerhet
 

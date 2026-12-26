@@ -9,7 +9,7 @@ public class LocalDocumentAnalysisService : IDocumentAnalysisService
 {
     private const int MinTextCharactersPerPage = 20;
 
-    // Cloudflare drops requests that take longer than 100 seconds.
+    // The proxy drops requests that take longer than 100 seconds.
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
 
     private readonly SemaphoreSlim _lock = new(1, 1);
