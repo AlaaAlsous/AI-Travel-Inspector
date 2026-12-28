@@ -731,6 +731,7 @@ function formatDateTime(value) {
 
 let isRegisterMode = false;
 let registrationCodeRequired = false;
+let registrationClosed = false;
 
 async function apiFetch(url, options) {
   const response = await fetch(url, options);
@@ -757,7 +758,11 @@ function setAuthMode(registerMode) {
   document.getElementById("authToggleBtn").textContent = registerMode
     ? "I already have an account"
     : "Create an account";
-  document.getElementById("authStatus").textContent = "";
+  const showClosed = registerMode && registrationClosed;
+  document.getElementById("authForm").hidden = showClosed;
+  document.getElementById("authStatus").textContent = showClosed
+    ? "New accounts are closed right now."
+    : "";
 
   passwordInput.autocomplete = registerMode
     ? "new-password"
@@ -817,6 +822,7 @@ async function start() {
     if (!response.ok) throw new Error("Could not reach the server.");
     const data = await response.json();
     registrationCodeRequired = data.registrationCodeRequired;
+    registrationClosed = data.registrationClosed;
 
     if (!data.username) {
       showAuth();
