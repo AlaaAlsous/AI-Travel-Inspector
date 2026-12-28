@@ -60,13 +60,14 @@ OPENAI_MAX_INPUT_CHARS=12000
 skickas per anrop, eftersom gratisnivåer har låga gränser. Vill du använda Azure
 AI Document Intelligence fyller du även i `DOCUMENT_ENDPOINT` och `DOCUMENT_KEY`.
 
-Tre valfria inställningar begränsar användningen. Är de tomma gäller värdena här:
+Fyra valfria inställningar begränsar användningen. Är de tomma gäller värdena här:
 
 | Inställning | Standard | Gräns |
 | --- | --- | --- |
 | `AI_DAILY_LIMIT_PER_USER` | 10 | AI-anrop per användare och dygn |
 | `AI_DAILY_LIMIT_TOTAL` | 45 | AI-anrop per dygn för hela appen |
 | `STORAGE_LIMIT_MB_PER_USER` | 50 | Sparad data per användare i MB |
+| `STORAGE_LIMIT_MB_TOTAL` | 5120 | Sparade resor för alla användare i MB (5 GB) |
 
 Starta appen från `AI_Travel_Inspector`:
 
@@ -101,7 +102,7 @@ mot originaldokumenten innan du förlitar dig på resplanen.
 3. Backend-koden mappar svaret till modellerna `TravelPlan`, `TripSegment`,
    `TravelDocument` och `ChatTurn`.
 4. `JsonTravelRepository` sparar resorna lokalt i
-   `AI_Travel_Inspector\Data\travel.json`.
+   `AI_Travel_Inspector\Data\trips`, med en fil per användare.
 5. Den statiska frontendkoden i `wwwroot` visar resan och kommunicerar med
    backendens API.
 
@@ -177,7 +178,9 @@ Appen lyssnar på port **8080**.
 - Dokument läses på den egna servern, om inte Azure har konfigurerats.
 - Den extraherade texten skickas till AI-tjänsten för att skapa resplanen och
   besvara chattfrågor.
-- Resor, dokumenttext och chatthistorik sparas lokalt i `Data\travel.json`.
+- Resor, dokumenttext och chatthistorik sparas lokalt i `Data\trips`,
+  med en fil per användare. En äldre `travel.json` delas upp automatiskt och
+  sparas som `travel-old-<tid>.json`.
 - Chatthistoriken är begränsad till de senaste 40 meddelandena per resa.
 - Lösenord sparas bara som hash i `Data\users.json`. Inloggningen ligger i en
   HttpOnly-cookie som gäller i 14 dagar.
@@ -188,7 +191,8 @@ Appen lyssnar på port **8080**.
 - Varje anrop till AI-tjänsten räknas i `Data\ai-usage.json`: när en resa skapas
   eller byggs om och för varje chattfråga. Räkningen börjar om 00:00 UTC. När
   gränsen är nådd fungerar resten av appen som vanligt.
-- Sparade resor, med dokumenttext och chatt, får ta högst 50 MB per användare.
+- Sparade resor, med dokumenttext och chatt, får ta högst 50 MB per användare
+  och 5 GB för alla tillsammans.
 - Glömda lösenord kan inte återställas i appen.
 
 ## Teknik
