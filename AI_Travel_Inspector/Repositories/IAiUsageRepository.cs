@@ -5,4 +5,5 @@ namespace AI_Travel_Inspector.Repositories;
 public interface IAiUsageRepository
 {
     Task<AiCallResult> TryAddCallAsync(string userId);
+    Task<int> GetCallsTodayAsync();
 }

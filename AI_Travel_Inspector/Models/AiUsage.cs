@@ -11,4 +11,5 @@ public enum AiCallResult
     Allowed,
     UserLimitReached,
     TotalLimitReached,
+    Paused,
 }

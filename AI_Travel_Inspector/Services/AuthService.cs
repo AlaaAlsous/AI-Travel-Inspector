@@ -13,22 +13,31 @@ public class AuthService
 {
     private readonly IUserRepository _repository;
     private readonly PasswordHasher<User> _hasher = new();
-    private readonly string? _registrationCode = Environment.GetEnvironmentVariable("REGISTRATION_CODE");
+    private readonly IInviteRepository _invites;
+    private readonly SettingsStore _settings;
     private readonly string _unknownUserHash;
 
-    public AuthService(IUserRepository repository)
+    public AuthService(IUserRepository repository, IInviteRepository invites, SettingsStore settings)
     {
         _repository = repository;
+        _invites = invites;
+        _settings = settings;
         _unknownUserHash = _hasher.HashPassword(new User(), Guid.NewGuid().ToString());
     }
 
-    public bool RegistrationCodeRequired => !string.IsNullOrWhiteSpace(_registrationCode);
+    public bool RegistrationCodeRequired => _settings.Current.Registration == RegistrationMode.Code;
+    public bool RegistrationClosed => _settings.Current.Registration == RegistrationMode.Closed;
 
     public async Task<(User? User, string? Error)> RegisterAsync(string username, string password, string code)
     {
         username = username.Trim();
 
-        if (RegistrationCodeRequired && !IsRegistrationCode(code))
+        var registration = _settings.Current.Registration;
+        if (registration == RegistrationMode.Closed)
+            return (null, "New accounts are closed right now.");
+
+        var needsInvite = registration == RegistrationMode.Code && !IsSharedCode(code);
+        if (needsInvite && !await _invites.IsUsableAsync(code))
             return (null, "Wrong invite code.");
         if (!Regex.IsMatch(username, @"^[\p{L}\p{N}._-]{3,30}\z"))
             return (null, "Username must be 3-30 letters, digits, dots, dashes or underscores.");
@@ -38,9 +47,15 @@ public class AuthService
         var user = new User { Username = username };
         user.PasswordHash = _hasher.HashPassword(user, password);
 
-        return await _repository.TryAddAsync(user)
-            ? (user, null)
-            : (null, "That username is taken.");
+        var isAdded = needsInvite
+            ? await _invites.UseAsync(code, () => _repository.TryAddAsync(user))
+            : await _repository.TryAddAsync(user);
+        return isAdded switch
+        {
+            true => (user, null),
+            false => (null, "That username is taken."),
+            null => (null, "Wrong invite code."),
+        };
     }
 
     public async Task<User?> LoginAsync(string username, string password)
@@ -64,8 +79,9 @@ public class AuthService
             [new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Name, user.Username)],
             CookieAuthenticationDefaults.AuthenticationScheme));
 
-    private bool IsRegistrationCode(string code)
-        => CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(code.Trim()),
-            Encoding.UTF8.GetBytes(_registrationCode!.Trim()));
+    private bool IsSharedCode(string code)
+        => !string.IsNullOrEmpty(_settings.SharedCode)
+            && CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(code.Trim()),
+                Encoding.UTF8.GetBytes(_settings.SharedCode));
 }

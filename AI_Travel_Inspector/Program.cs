@@ -2,6 +2,7 @@ using System.ClientModel;
 using System.Globalization;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
+using AI_Travel_Inspector.Admin;
 using AI_Travel_Inspector.Models;
 using AI_Travel_Inspector.Repositories;
 using AI_Travel_Inspector.Services;
@@ -23,12 +24,16 @@ else
     builder.Services.AddSingleton<IDocumentAnalysisService, DocumentAnalysisService>();
 
 builder.Services.AddSingleton(UsageLimits.FromEnvironment());
+builder.Services.AddSingleton<SettingsStore>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<GenerativeAiService>();
 builder.Services.AddSingleton<ITravelRepository, JsonTravelRepository>();
 builder.Services.AddSingleton<IUserRepository, JsonUserRepository>();
 builder.Services.AddSingleton<IAiUsageRepository, JsonAiUsageRepository>();
+builder.Services.AddSingleton<IInviteRepository, JsonInviteRepository>();
 builder.Services.AddSingleton<AuthService>();
+builder.Services.AddSingleton<AdminService>();
+builder.Services.AddHostedService<AdminApi>();
 
 // Stored with the trips, so users stay logged in after a new deploy.
 builder.Services.AddDataProtection()
@@ -81,6 +86,7 @@ app.MapGet("/api/auth/me", (ClaimsPrincipal user, AuthService authService) => Re
 {
     username = user.Identity?.Name,
     registrationCodeRequired = authService.RegistrationCodeRequired,
+    registrationClosed = authService.RegistrationClosed,
 }));
 
 app.MapPost("/api/auth/register", async (AuthRequest request, AuthService authService, HttpContext context) =>
@@ -171,7 +177,7 @@ api.MapPost("/travel", async (
     PlanRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
-    UsageLimits limits,
+    SettingsStore settings,
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
@@ -186,12 +192,12 @@ api.MapPost("/travel", async (
         var userId = GetUserId(user);
         var space = await repository.CheckSpaceAsync(new TravelPlan { UserId = userId, Documents = request.Documents });
         if (space != StorageResult.Allowed)
-            return StorageFull(space, limits);
+            return StorageFull(space, settings.Current);
 
         var plan = await generativeService.BuildPlanAsync(userId, request.Documents);
         plan.UserId = userId;
         var saved = await repository.AddAsync(plan);
-        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, limits);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
     {
@@ -212,7 +218,7 @@ api.MapPost("/travel/{id}/chat", async (
     ChatRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
-    UsageLimits limits,
+    SettingsStore settings,
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
@@ -233,7 +239,7 @@ api.MapPost("/travel/{id}/chat", async (
         plan.ChatHistory = history.Append(question).ToList();
         var space = await repository.CheckSpaceAsync(plan);
         if (space != StorageResult.Allowed)
-            return StorageFull(space, limits);
+            return StorageFull(space, settings.Current);
 
         var answer = await generativeService.ChatAsync(plan, request.Message, history);
 
@@ -244,7 +250,7 @@ api.MapPost("/travel/{id}/chat", async (
         var saved = await repository.UpdateAsync(plan);
         return saved == StorageResult.Allowed
             ? Results.Ok(new { answer, history = plan.ChatHistory })
-            : StorageFull(saved, limits);
+            : StorageFull(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
     {
@@ -265,7 +271,7 @@ api.MapPut("/travel/{id}", async (
     PlanRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
-    UsageLimits limits,
+    SettingsStore settings,
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
@@ -289,7 +295,7 @@ api.MapPut("/travel/{id}", async (
         };
         var space = await repository.CheckSpaceAsync(draft);
         if (space != StorageResult.Allowed)
-            return StorageFull(space, limits);
+            return StorageFull(space, settings.Current);
 
         var plan = await generativeService.BuildPlanAsync(existing.UserId, request.Documents);
 
@@ -299,7 +305,7 @@ api.MapPut("/travel/{id}", async (
         plan.ChatHistory = existing.ChatHistory;
 
         var saved = await repository.UpdateAsync(plan);
-        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, limits);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
     {
@@ -363,7 +369,7 @@ static Task SignInAsync(HttpContext context, User user)
         AuthService.CreatePrincipal(user),
         new AuthenticationProperties { IsPersistent = true });
 
-static IResult StorageFull(StorageResult result, UsageLimits limits)
+static IResult StorageFull(StorageResult result, AppSettings settings)
     => result == StorageResult.TotalLimitReached
         ? Results.Json(
             new { error = "The app's storage is full, so nothing new can be saved right now. Your saved trips still work." },
@@ -371,7 +377,7 @@ static IResult StorageFull(StorageResult result, UsageLimits limits)
         : Results.Json(
             new
             {
-                error = $"Your storage is full ({limits.StorageBytesPerUser / (1024 * 1024)} MB). "
+                error = $"Your storage is full ({settings.StorageBytesPerUser / (1024 * 1024)} MB). "
                     + "Delete a trip or remove some documents and try again.",
             },
             statusCode: StatusCodes.Status413PayloadTooLarge);

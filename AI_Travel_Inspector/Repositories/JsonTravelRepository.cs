@@ -9,15 +9,15 @@ public class JsonTravelRepository : ITravelRepository
     private readonly string _directory;
     private readonly JsonSerializerOptions _options = new() { WriteIndented = true };
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private readonly UsageLimits _limits;
+    private readonly SettingsStore _settings;
     private readonly ILogger<JsonTravelRepository> _logger;
 
-    public JsonTravelRepository(IWebHostEnvironment env, UsageLimits limits, ILogger<JsonTravelRepository> logger)
+    public JsonTravelRepository(IWebHostEnvironment env, SettingsStore settings, ILogger<JsonTravelRepository> logger)
     {
         var dataDirectory = Path.Combine(env.ContentRootPath, "Data");
         _directory = Path.Combine(dataDirectory, "trips");
         Directory.CreateDirectory(_directory);
-        _limits = limits;
+        _settings = settings;
         _logger = logger;
         MoveTripsFromSharedFile(dataDirectory);
     }
@@ -97,6 +97,20 @@ public class JsonTravelRepository : ITravelRepository
         finally { _lock.Release(); }
     }
 
+    public async Task<(long Total, long LargestUser)> GetStoredBytesAsync()
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            var sizes = GetFileSizes().ToList();
+            return (sizes.Sum(), sizes.DefaultIfEmpty().Max());
+        }
+        finally { _lock.Release(); }
+    }
+
+    private IEnumerable<long> GetFileSizes()
+        => new DirectoryInfo(_directory).EnumerateFiles("*.json").Select(file => file.Length);
+
     private async Task<StorageResult> SaveIfSpaceAsync(string userId, List<TravelPlan> plans)
     {
         var content = Serialize(plans);
@@ -113,11 +127,13 @@ public class JsonTravelRepository : ITravelRepository
         var currentBytes = file.Exists ? file.Length : 0;
         if (newBytes <= currentBytes)
             return StorageResult.Allowed;
-        if (newBytes > _limits.StorageBytesPerUser)
+
+        var settings = _settings.Current;
+        if (newBytes > settings.StorageBytesPerUser)
             return StorageResult.UserLimitReached;
 
-        var totalBytes = new DirectoryInfo(_directory).EnumerateFiles("*.json").Sum(x => x.Length);
-        return totalBytes - currentBytes + newBytes > _limits.StorageBytesTotal
+        var totalBytes = GetFileSizes().Sum();
+        return totalBytes - currentBytes + newBytes > settings.StorageBytesTotal
             ? StorageResult.TotalLimitReached
             : StorageResult.Allowed;
     }

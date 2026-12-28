@@ -10,4 +10,5 @@ public interface ITravelRepository
     Task<StorageResult> AddAsync(TravelPlan plan);
     Task<StorageResult> UpdateAsync(TravelPlan plan);
     Task DeleteAsync(string userId, string id);
+    Task<(long Total, long LargestUser)> GetStoredBytesAsync();
 }

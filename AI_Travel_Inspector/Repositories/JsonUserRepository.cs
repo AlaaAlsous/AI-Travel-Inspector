@@ -39,6 +39,13 @@ public class JsonUserRepository : IUserRepository
         finally { _lock.Release(); }
     }
 
+    public async Task<List<DateTime>> GetCreationTimesAsync()
+    {
+        await _lock.WaitAsync();
+        try { return (await LoadAsync()).Select(user => user.CreatedAt).ToList(); }
+        finally { _lock.Release(); }
+    }
+
     private static User? Find(List<User> users, string username)
         => users.FirstOrDefault(user => user.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
 
