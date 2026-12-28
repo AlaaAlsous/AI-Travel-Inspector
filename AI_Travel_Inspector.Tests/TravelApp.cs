@@ -25,8 +25,13 @@ public class TravelApp : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("REGISTRATION_CODE", "");
     }
 
+    public string AdminKey { get; init; } = "";
+    public int AdminPort { get; init; }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        builder.UseSetting("ADMIN_API_KEY", AdminKey);
+        builder.UseSetting("ADMIN_API_PORT", AdminPort.ToString());
         builder.UseContentRoot(_directory);
         builder.ConfigureLogging(logging => logging.ClearProviders());
         builder.ConfigureTestServices(services =>
