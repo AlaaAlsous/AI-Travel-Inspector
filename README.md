@@ -60,6 +60,14 @@ OPENAI_MAX_INPUT_CHARS=12000
 skickas per anrop, eftersom gratisnivåer har låga gränser. Vill du använda Azure
 AI Document Intelligence fyller du även i `DOCUMENT_ENDPOINT` och `DOCUMENT_KEY`.
 
+Tre valfria inställningar begränsar användningen. Är de tomma gäller värdena här:
+
+| Inställning | Standard | Gräns |
+| --- | --- | --- |
+| `AI_DAILY_LIMIT_PER_USER` | 10 | AI-anrop per användare och dygn |
+| `AI_DAILY_LIMIT_TOTAL` | 45 | AI-anrop per dygn för hela appen |
+| `STORAGE_LIMIT_MB_PER_USER` | 50 | Sparad data per användare i MB |
+
 Starta appen från `AI_Travel_Inspector`:
 
 ```powershell
@@ -114,12 +122,21 @@ AI_Travel_Inspector/
 ├── Data/          Lokalt sparade konton och resor
 ├── .env.example   Mall för lokal konfiguration
 └── Program.cs     API-endpoints och appstart
+AI_Travel_Inspector.Tests/  Tester för gränserna
 ```
 
 Bygg projektet från appmappen:
 
 ```powershell
 dotnet build
+```
+
+Kör testerna från projektets rotmapp. De använder en låtsas-AI och en egen
+tillfällig datamapp:
+
+```powershell
+cd AI_Travel_Inspector.Tests
+dotnet test
 ```
 
 API:t har bland annat följande endpoints:
@@ -167,7 +184,11 @@ Appen lyssnar på port **8080**.
 - Inloggning och registrering är begränsade till 20 försök per 15 minuter och
   IP-adress.
 - `REGISTRATION_CODE` är en inbjudningskod som krävs för att skapa konto. Är den
-  tom kan vem som helst registrera sig och använda AI-kvoten.
+  tom kan vem som helst registrera sig.
+- Varje anrop till AI-tjänsten räknas i `Data\ai-usage.json`: när en resa skapas
+  eller byggs om och för varje chattfråga. Räkningen börjar om 00:00 UTC. När
+  gränsen är nådd fungerar resten av appen som vanligt.
+- Sparade resor, med dokumenttext och chatt, får ta högst 50 MB per användare.
 - Glömda lösenord kan inte återställas i appen.
 
 ## Teknik
