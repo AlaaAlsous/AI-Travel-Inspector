@@ -5,7 +5,7 @@ namespace AI_Travel_Inspector.Tests;
 public class UsageLimitsTests : IDisposable
 {
     private static readonly string[] Names =
-        ["AI_DAILY_LIMIT_PER_USER", "AI_DAILY_LIMIT_TOTAL", "STORAGE_LIMIT_MB_PER_USER"];
+        ["AI_DAILY_LIMIT_PER_USER", "AI_DAILY_LIMIT_TOTAL", "STORAGE_LIMIT_MB_PER_USER", "STORAGE_LIMIT_MB_TOTAL"];
 
     public void Dispose() => SetAll(null);
 
@@ -21,6 +21,7 @@ public class UsageLimitsTests : IDisposable
         Assert.Equal(10, limits.AiCallsPerUser);
         Assert.Equal(45, limits.AiCallsTotal);
         Assert.Equal(50 * 1024 * 1024, limits.StorageBytesPerUser);
+        Assert.Equal(5L * 1024 * 1024 * 1024, limits.StorageBytesTotal);
     }
 
     [Fact]
@@ -33,6 +34,7 @@ public class UsageLimitsTests : IDisposable
         Assert.Equal(5000, limits.AiCallsPerUser);
         Assert.Equal(5000, limits.AiCallsTotal);
         Assert.Equal(5000L * 1024 * 1024, limits.StorageBytesPerUser);
+        Assert.Equal(5000L * 1024 * 1024, limits.StorageBytesTotal);
     }
 
     [Theory]
