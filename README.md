@@ -173,6 +173,18 @@ Appen lyssnar på port **8080**.
 - Öppna appen via **https**. Inloggningen fungerar inte över vanlig http, förutom
   på `localhost`.
 
+### Styra appen från App Admin
+
+Med `ADMIN_API_KEY` (minst 32 tecken) startar en admin-del på port **8090**. Där kan
+App Admin läsa status, ändra gränser, pausa AI, öppna eller stänga för nya konton
+och skapa inbjudningskoder som fungerar en gång i 7 dagar.
+
+- Porten ska bara nås inom serverns interna nätverk. Lägg den aldrig under **Ports
+  Exposes** eller **Port Mappings** i Coolify.
+- Tills en inställning ändras från App Admin gäller miljövariablerna. Därefter
+  gäller de sparade värdena i `Data\app-settings.json`, även efter en omstart.
+- `REGISTRATION_CODE` fungerar bredvid engångskoderna så länge kod krävs.
+
 ## Data och säkerhet
 
 - Dokument läses på den egna servern, om inte Azure har konfigurerats.
@@ -188,10 +200,13 @@ Appen lyssnar på port **8080**.
   IP-adress.
 - `REGISTRATION_CODE` är en inbjudningskod som krävs för att skapa konto. Är den
   tom kan vem som helst registrera sig.
+- Engångskoder sparas bara som hash i `Data\invites.json`.
+- Är `Data\app-settings.json` skadad stängs nya konton tills inställningarna sparas
+  igen. Resten av appen fungerar.
 - Varje anrop till AI-tjänsten räknas i `Data\ai-usage.json`: när en resa skapas
   eller byggs om och för varje chattfråga. Räkningen börjar om 00:00 UTC. När
   gränsen är nådd fungerar resten av appen som vanligt.
-- Sparade resor, med dokumenttext och chatt, får ta högst 50 MB per användare
+- Sparade resor, med dokumenttext och chatt, får som standard ta högst 50 MB per användare
   och 5 GB för alla tillsammans.
 - Glömda lösenord kan inte återställas i appen.
 
