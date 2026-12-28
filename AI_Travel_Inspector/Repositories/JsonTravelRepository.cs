@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AI_Travel_Inspector.Models;
+using AI_Travel_Inspector.Services;
 
 namespace AI_Travel_Inspector.Repositories;
 
@@ -8,12 +9,14 @@ public class JsonTravelRepository : ITravelRepository
     private readonly string _filePath;
     private readonly JsonSerializerOptions _options = new() { WriteIndented = true };
     private readonly SemaphoreSlim _lock = new(1, 1);
+    private readonly UsageLimits _limits;
 
-    public JsonTravelRepository(IWebHostEnvironment env)
+    public JsonTravelRepository(IWebHostEnvironment env, UsageLimits limits)
     {
         var dataDirectory = Path.Combine(env.ContentRootPath, "Data");
         Directory.CreateDirectory(dataDirectory);
         _filePath = Path.Combine(dataDirectory, "travel.json");
+        _limits = limits;
     }
 
     public async Task<List<TravelPlan>> GetAllAsync(string userId)
@@ -34,28 +37,44 @@ public class JsonTravelRepository : ITravelRepository
         finally { _lock.Release(); }
     }
 
-    public async Task AddAsync(TravelPlan plan)
+    public async Task<bool> HasSpaceForAsync(TravelPlan plan)
+    {
+        await _lock.WaitAsync();
+        try { return HasSpaceFor(await LoadAsync(), plan); }
+        finally { _lock.Release(); }
+    }
+
+    public async Task<bool> TryAddAsync(TravelPlan plan)
     {
         await _lock.WaitAsync();
         try
         {
             var plans = await LoadAsync();
+            if (!HasSpaceFor(plans, plan))
+                return false;
+
             plans.Add(plan);
             await SaveAsync(plans);
+            return true;
         }
         finally { _lock.Release(); }
     }
 
-    public async Task UpdateAsync(TravelPlan plan)
+    public async Task<bool> TryUpdateAsync(TravelPlan plan)
     {
         await _lock.WaitAsync();
         try
         {
             var plans = await LoadAsync();
             var index = plans.FindIndex(x => x.Id == plan.Id && x.UserId == plan.UserId);
-            if (index >= 0)
-                plans[index] = plan;
+            if (index < 0)
+                return true;
+            if (!HasSpaceFor(plans, plan))
+                return false;
+
+            plans[index] = plan;
             await SaveAsync(plans);
+            return true;
         }
         finally { _lock.Release(); }
     }
@@ -72,6 +91,20 @@ public class JsonTravelRepository : ITravelRepository
         finally { _lock.Release(); }
     }
 
+    // A change that makes the saved data smaller is always allowed, also when the limit has been lowered.
+    private bool HasSpaceFor(List<TravelPlan> plans, TravelPlan plan)
+    {
+        var ownPlans = plans.Where(x => x.UserId == plan.UserId).ToList();
+        var otherBytes = ownPlans.Where(x => x.Id != plan.Id).Sum(GetSize);
+        var currentBytes = ownPlans.Where(x => x.Id == plan.Id).Sum(GetSize);
+        var newBytes = GetSize(plan);
+
+        return newBytes <= currentBytes || otherBytes + newBytes <= _limits.StorageBytesPerUser;
+    }
+
+    private long GetSize(TravelPlan plan)
+        => JsonSerializer.SerializeToUtf8Bytes(plan, _options).Length;
+
     private async Task<List<TravelPlan>> LoadAsync()
     {
         if (!File.Exists(_filePath))
@@ -84,7 +117,8 @@ public class JsonTravelRepository : ITravelRepository
 
     private async Task SaveAsync(List<TravelPlan> plans)
     {
-        var json = JsonSerializer.Serialize(plans, _options);
-        await File.WriteAllTextAsync(_filePath, json);
+        var temporaryPath = _filePath + ".tmp";
+        await File.WriteAllTextAsync(temporaryPath, JsonSerializer.Serialize(plans, _options));
+        File.Move(temporaryPath, _filePath, overwrite: true);
     }
 }

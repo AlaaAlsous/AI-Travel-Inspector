@@ -1,4 +1,5 @@
 using System.ClientModel;
+using System.Globalization;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using AI_Travel_Inspector.Models;
@@ -21,9 +22,12 @@ if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOCUMENT_ENDPO
 else
     builder.Services.AddSingleton<IDocumentAnalysisService, DocumentAnalysisService>();
 
+builder.Services.AddSingleton(UsageLimits.FromEnvironment());
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<GenerativeAiService>();
 builder.Services.AddSingleton<ITravelRepository, JsonTravelRepository>();
 builder.Services.AddSingleton<IUserRepository, JsonUserRepository>();
+builder.Services.AddSingleton<IAiUsageRepository, JsonAiUsageRepository>();
 builder.Services.AddSingleton<AuthService>();
 
 // Stored with the trips, so users stay logged in after a new deploy.
@@ -167,6 +171,7 @@ api.MapPost("/travel", async (
     PlanRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
+    UsageLimits limits,
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
@@ -178,10 +183,17 @@ api.MapPost("/travel", async (
 
     try
     {
-        var plan = await generativeService.BuildPlanAsync(request.Documents);
-        plan.UserId = GetUserId(user);
-        await repository.AddAsync(plan);
-        return Results.Ok(plan);
+        var userId = GetUserId(user);
+        if (!await repository.HasSpaceForAsync(new TravelPlan { UserId = userId, Documents = request.Documents }))
+            return StorageFull(limits);
+
+        var plan = await generativeService.BuildPlanAsync(userId, request.Documents);
+        plan.UserId = userId;
+        return await repository.TryAddAsync(plan) ? Results.Ok(plan) : StorageFull(limits);
+    }
+    catch (AiLimitReachedException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
     }
     catch (Exception ex)
     {
@@ -189,7 +201,7 @@ api.MapPost("/travel", async (
         return Results.Problem(
             title: "Could not build the trip plan",
             detail: DescribeAiError(ex, "The trip plan could not be created. Check the service configuration and try again."),
-            statusCode: StatusCodes.Status500InternalServerError);
+            statusCode: GetAiErrorStatus(ex));
     }
 }).DisableAntiforgery();
 
@@ -198,6 +210,7 @@ api.MapPost("/travel/{id}/chat", async (
     ChatRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
+    UsageLimits limits,
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
@@ -213,15 +226,25 @@ api.MapPost("/travel/{id}/chat", async (
     try
     {
         var history = plan.ChatHistory.TakeLast(MaxChatHistoryTurns).ToList();
+        var question = new ChatTurn { Role = "user", Content = request.Message };
+
+        plan.ChatHistory = history.Append(question).ToList();
+        if (!await repository.HasSpaceForAsync(plan))
+            return StorageFull(limits);
+
         var answer = await generativeService.ChatAsync(plan, request.Message, history);
 
-        history.Add(new ChatTurn { Role = "user", Content = request.Message });
+        history.Add(question);
         history.Add(new ChatTurn { Role = "assistant", Content = answer });
         plan.ChatHistory = history.TakeLast(MaxChatHistoryTurns).ToList();
 
-        await repository.UpdateAsync(plan);
-
-        return Results.Ok(new { answer, history = plan.ChatHistory });
+        return await repository.TryUpdateAsync(plan)
+            ? Results.Ok(new { answer, history = plan.ChatHistory })
+            : StorageFull(limits);
+    }
+    catch (AiLimitReachedException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
     }
     catch (Exception ex)
     {
@@ -229,7 +252,7 @@ api.MapPost("/travel/{id}/chat", async (
         return Results.Problem(
             title: "Chat failed",
             detail: DescribeAiError(ex, "The assistant could not respond. Check the service configuration and try again."),
-            statusCode: StatusCodes.Status500InternalServerError);
+            statusCode: GetAiErrorStatus(ex));
     }
 }).DisableAntiforgery();
 
@@ -238,6 +261,7 @@ api.MapPut("/travel/{id}", async (
     PlanRequest request,
     GenerativeAiService generativeService,
     ITravelRepository repository,
+    UsageLimits limits,
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
@@ -252,15 +276,28 @@ api.MapPut("/travel/{id}", async (
 
     try
     {
-        var plan = await generativeService.BuildPlanAsync(request.Documents);
+        var draft = new TravelPlan
+        {
+            Id = existing.Id,
+            UserId = existing.UserId,
+            Documents = request.Documents,
+            ChatHistory = existing.ChatHistory,
+        };
+        if (!await repository.HasSpaceForAsync(draft))
+            return StorageFull(limits);
+
+        var plan = await generativeService.BuildPlanAsync(existing.UserId, request.Documents);
 
         plan.Id = existing.Id;
         plan.UserId = existing.UserId;
         plan.CreatedAt = existing.CreatedAt;
         plan.ChatHistory = existing.ChatHistory;
 
-        await repository.UpdateAsync(plan);
-        return Results.Ok(plan);
+        return await repository.TryUpdateAsync(plan) ? Results.Ok(plan) : StorageFull(limits);
+    }
+    catch (AiLimitReachedException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
     }
     catch (Exception ex)
     {
@@ -268,7 +305,7 @@ api.MapPut("/travel/{id}", async (
         return Results.Problem(
             title: "Could not rebuild the trip plan",
             detail: DescribeAiError(ex, "The trip plan could not be updated. Check the service configuration and try again."),
-            statusCode: StatusCodes.Status500InternalServerError);
+            statusCode: GetAiErrorStatus(ex));
     }
 }).DisableAntiforgery();
 
@@ -279,7 +316,7 @@ api.MapDelete("/travel/{id}/chat", async (string id, ITravelRepository repositor
         return Results.NotFound(new { error = "Trip not found." });
 
     plan.ChatHistory = new List<ChatTurn>();
-    await repository.UpdateAsync(plan);
+    await repository.TryUpdateAsync(plan);
     return Results.NoContent();
 });
 
@@ -320,10 +357,41 @@ static Task SignInAsync(HttpContext context, User user)
         AuthService.CreatePrincipal(user),
         new AuthenticationProperties { IsPersistent = true });
 
-static string DescribeAiError(Exception ex, string fallback)
-    => ex is ClientResultException { Status: 413 or 429 }
-        ? "The AI service's usage limit was reached. Wait a minute and try again."
-        : fallback;
+static IResult StorageFull(UsageLimits limits)
+    => Results.Json(
+        new
+        {
+            error = $"Your storage is full ({limits.StorageBytesPerUser / (1024 * 1024)} MB). "
+                + "Delete a trip or remove some documents and try again.",
+        },
+        statusCode: StatusCodes.Status413PayloadTooLarge);
+
+static int GetAiErrorStatus(Exception ex)
+    => ex is ClientResultException { Status: 429 }
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status500InternalServerError;
+
+static string DescribeAiError(Exception ex, string fallback) => ex switch
+{
+    ClientResultException { Status: 429 } limited =>
+        "The AI service has reached its usage limit. " + DescribeWait(limited),
+    ClientResultException { Status: 413 } =>
+        "The AI service's usage limit was reached. Wait a minute and try again.",
+    _ => fallback,
+};
+
+static string DescribeWait(ClientResultException ex)
+{
+    string? retryAfter = null;
+    ex.GetRawResponse()?.Headers.TryGetValue("retry-after", out retryAfter);
+    if (!double.TryParse(retryAfter, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds <= 60)
+        return "Wait a minute and try again.";
+
+    var minutes = Math.Ceiling(seconds / 60);
+    return minutes < 60
+        ? $"Try again in about {minutes} minutes."
+        : $"Try again in about {Math.Ceiling(minutes / 60)} hour(s).";
+}
 
 public class AuthRequest
 {

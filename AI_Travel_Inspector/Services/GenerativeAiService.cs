@@ -1,8 +1,10 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using AI_Travel_Inspector.Models;
+using AI_Travel_Inspector.Repositories;
 using OpenAI;
 using OpenAI.Chat;
 
@@ -14,6 +16,7 @@ public class GenerativeAiService
     private const int MaxChatDocumentCharacters = 15_000;
 
     private readonly ChatClient _client;
+    private readonly IAiUsageRepository _usageRepository;
     private readonly int? _maxInputCharacters;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -64,8 +67,10 @@ public class GenerativeAiService
     }
     """;
 
-    public GenerativeAiService()
+    public GenerativeAiService(IAiUsageRepository usageRepository)
     {
+        _usageRepository = usageRepository;
+
         var endpoint = Environment.GetEnvironmentVariable("OPENAI_ENDPOINT")
             ?? throw new InvalidOperationException("OPENAI_ENDPOINT is missing from .env");
         var key = Environment.GetEnvironmentVariable("OPENAI_KEY")
@@ -83,13 +88,15 @@ public class GenerativeAiService
 
         var options = new OpenAIClientOptions
         {
-            Endpoint = new Uri(endpoint)
+            Endpoint = new Uri(endpoint),
+            // Automatic retries would use the AI service's quota without being counted.
+            RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
         };
 
         _client = new ChatClient(deployment, new ApiKeyCredential(key), options);
     }
 
-    public async Task<TravelPlan> BuildPlanAsync(IReadOnlyList<TravelDocument> documents)
+    public async Task<TravelPlan> BuildPlanAsync(string userId, IReadOnlyList<TravelDocument> documents)
     {
         var messages = new List<ChatMessage>
         {
@@ -106,7 +113,7 @@ public class GenerativeAiService
                 jsonSchemaIsStrict: true),
         };
 
-        ChatCompletion completion = await _client.CompleteChatAsync(messages, options);
+        ChatCompletion completion = await CompleteAsync(userId, messages, options);
 
         var json = ExtractJson(GetText(completion));
         var dto = JsonSerializer.Deserialize<PlanDto>(json, JsonOptions)
@@ -137,8 +144,24 @@ public class GenerativeAiService
 
         messages.Add(new UserChatMessage(userMessage));
 
-        ChatCompletion completion = await _client.CompleteChatAsync(messages);
+        ChatCompletion completion = await CompleteAsync(plan.UserId, messages);
         return GetText(completion);
+    }
+
+    private async Task<ChatCompletion> CompleteAsync(
+        string userId,
+        List<ChatMessage> messages,
+        ChatCompletionOptions? options = null)
+    {
+        var result = await _usageRepository.TryAddCallAsync(userId);
+        if (result == AiCallResult.UserLimitReached)
+            throw new AiLimitReachedException(
+                "You have used all your AI requests for today. Try again tomorrow (the limit resets at 00:00 UTC).");
+        if (result == AiCallResult.TotalLimitReached)
+            throw new AiLimitReachedException(
+                "The app's AI requests for today are used up. Try again tomorrow (the limit resets at 00:00 UTC).");
+
+        return await _client.CompleteChatAsync(messages, options);
     }
 
     private static string GetText(ChatCompletion completion)
