@@ -5,6 +5,7 @@ public class UsageLimits
     public int AiCallsPerUser { get; init; } = 10;
     public int AiCallsTotal { get; init; } = 45;
     public long StorageBytesPerUser { get; init; } = 50 * 1024 * 1024;
+    public long StorageBytesTotal { get; init; } = 5L * 1024 * 1024 * 1024;
 
     public static UsageLimits FromEnvironment()
     {
@@ -14,6 +15,7 @@ public class UsageLimits
             AiCallsPerUser = Read("AI_DAILY_LIMIT_PER_USER") ?? defaults.AiCallsPerUser,
             AiCallsTotal = Read("AI_DAILY_LIMIT_TOTAL") ?? defaults.AiCallsTotal,
             StorageBytesPerUser = Read("STORAGE_LIMIT_MB_PER_USER") * 1024L * 1024L ?? defaults.StorageBytesPerUser,
+            StorageBytesTotal = Read("STORAGE_LIMIT_MB_TOTAL") * 1024L * 1024L ?? defaults.StorageBytesTotal,
         };
     }
 

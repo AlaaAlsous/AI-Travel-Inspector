@@ -184,12 +184,14 @@ api.MapPost("/travel", async (
     try
     {
         var userId = GetUserId(user);
-        if (!await repository.HasSpaceForAsync(new TravelPlan { UserId = userId, Documents = request.Documents }))
-            return StorageFull(limits);
+        var space = await repository.CheckSpaceAsync(new TravelPlan { UserId = userId, Documents = request.Documents });
+        if (space != StorageResult.Allowed)
+            return StorageFull(space, limits);
 
         var plan = await generativeService.BuildPlanAsync(userId, request.Documents);
         plan.UserId = userId;
-        return await repository.TryAddAsync(plan) ? Results.Ok(plan) : StorageFull(limits);
+        var saved = await repository.AddAsync(plan);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, limits);
     }
     catch (AiLimitReachedException ex)
     {
@@ -229,8 +231,9 @@ api.MapPost("/travel/{id}/chat", async (
         var question = new ChatTurn { Role = "user", Content = request.Message };
 
         plan.ChatHistory = history.Append(question).ToList();
-        if (!await repository.HasSpaceForAsync(plan))
-            return StorageFull(limits);
+        var space = await repository.CheckSpaceAsync(plan);
+        if (space != StorageResult.Allowed)
+            return StorageFull(space, limits);
 
         var answer = await generativeService.ChatAsync(plan, request.Message, history);
 
@@ -238,9 +241,10 @@ api.MapPost("/travel/{id}/chat", async (
         history.Add(new ChatTurn { Role = "assistant", Content = answer });
         plan.ChatHistory = history.TakeLast(MaxChatHistoryTurns).ToList();
 
-        return await repository.TryUpdateAsync(plan)
+        var saved = await repository.UpdateAsync(plan);
+        return saved == StorageResult.Allowed
             ? Results.Ok(new { answer, history = plan.ChatHistory })
-            : StorageFull(limits);
+            : StorageFull(saved, limits);
     }
     catch (AiLimitReachedException ex)
     {
@@ -283,8 +287,9 @@ api.MapPut("/travel/{id}", async (
             Documents = request.Documents,
             ChatHistory = existing.ChatHistory,
         };
-        if (!await repository.HasSpaceForAsync(draft))
-            return StorageFull(limits);
+        var space = await repository.CheckSpaceAsync(draft);
+        if (space != StorageResult.Allowed)
+            return StorageFull(space, limits);
 
         var plan = await generativeService.BuildPlanAsync(existing.UserId, request.Documents);
 
@@ -293,7 +298,8 @@ api.MapPut("/travel/{id}", async (
         plan.CreatedAt = existing.CreatedAt;
         plan.ChatHistory = existing.ChatHistory;
 
-        return await repository.TryUpdateAsync(plan) ? Results.Ok(plan) : StorageFull(limits);
+        var saved = await repository.UpdateAsync(plan);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, limits);
     }
     catch (AiLimitReachedException ex)
     {
@@ -316,7 +322,7 @@ api.MapDelete("/travel/{id}/chat", async (string id, ITravelRepository repositor
         return Results.NotFound(new { error = "Trip not found." });
 
     plan.ChatHistory = new List<ChatTurn>();
-    await repository.TryUpdateAsync(plan);
+    await repository.UpdateAsync(plan);
     return Results.NoContent();
 });
 
@@ -357,14 +363,18 @@ static Task SignInAsync(HttpContext context, User user)
         AuthService.CreatePrincipal(user),
         new AuthenticationProperties { IsPersistent = true });
 
-static IResult StorageFull(UsageLimits limits)
-    => Results.Json(
-        new
-        {
-            error = $"Your storage is full ({limits.StorageBytesPerUser / (1024 * 1024)} MB). "
-                + "Delete a trip or remove some documents and try again.",
-        },
-        statusCode: StatusCodes.Status413PayloadTooLarge);
+static IResult StorageFull(StorageResult result, UsageLimits limits)
+    => result == StorageResult.TotalLimitReached
+        ? Results.Json(
+            new { error = "The app's storage is full, so nothing new can be saved right now. Your saved trips still work." },
+            statusCode: StatusCodes.Status507InsufficientStorage)
+        : Results.Json(
+            new
+            {
+                error = $"Your storage is full ({limits.StorageBytesPerUser / (1024 * 1024)} MB). "
+                    + "Delete a trip or remove some documents and try again.",
+            },
+            statusCode: StatusCodes.Status413PayloadTooLarge);
 
 static int GetAiErrorStatus(Exception ex)
     => ex is ClientResultException { Status: 429 }

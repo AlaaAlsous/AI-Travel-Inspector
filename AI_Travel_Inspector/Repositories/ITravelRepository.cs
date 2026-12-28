@@ -6,8 +6,8 @@ public interface ITravelRepository
 {
     Task<List<TravelPlan>> GetAllAsync(string userId);
     Task<TravelPlan?> GetAsync(string userId, string id);
-    Task<bool> HasSpaceForAsync(TravelPlan plan);
-    Task<bool> TryAddAsync(TravelPlan plan);
-    Task<bool> TryUpdateAsync(TravelPlan plan);
+    Task<StorageResult> CheckSpaceAsync(TravelPlan plan);
+    Task<StorageResult> AddAsync(TravelPlan plan);
+    Task<StorageResult> UpdateAsync(TravelPlan plan);
     Task DeleteAsync(string userId, string id);
 }
