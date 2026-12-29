@@ -94,6 +94,16 @@ public sealed class AdminApi(
             await admin.DeleteInviteAsync(id);
             return Results.NoContent();
         });
+
+        api.MapGet("/accounts", async (AdminService admin) => Results.Ok(await admin.GetAccountsAsync()));
+
+        api.MapDelete("/accounts/{id}", async (string id, AdminService admin) =>
+        {
+            // Every account id is a Guid. It becomes a file name, so nothing else may pass.
+            if (Guid.TryParse(id, out var accountId))
+                await admin.DeleteAccountAsync(accountId);
+            return Results.NoContent();
+        });
     }
 
     private static async Task<JsonElement?> ReadAsync(HttpRequest request)
