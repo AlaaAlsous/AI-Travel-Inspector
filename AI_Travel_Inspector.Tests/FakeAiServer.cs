@@ -20,9 +20,11 @@ public class FakeAiServer : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         _app = builder.Build();
-        _app.MapPost("/chat/completions", (HttpContext context) =>
+        _app.MapPost("/chat/completions", async (HttpContext context) =>
         {
             Interlocked.Increment(ref _calls);
+            if (BeforeAnswer is not null)
+                await BeforeAnswer();
             if (FailureStatus is not null)
             {
                 if (RetryAfter is not null)
@@ -47,6 +49,7 @@ public class FakeAiServer : IAsyncDisposable
     public int Calls => _calls;
     public int? FailureStatus { get; set; }
     public string? RetryAfter { get; set; }
+    public Func<Task>? BeforeAnswer { get; set; }
     public string Address => _app.Urls.First();
 
     public Task StartAsync() => _app.StartAsync();

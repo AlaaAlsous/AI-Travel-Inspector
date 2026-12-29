@@ -45,6 +45,8 @@ public class AdminTests : IAsyncLifetime
             _admin.DefaultRequestHeaders.Authorization = key is null ? null : new AuthenticationHeaderValue("Bearer", key);
             Assert.Equal(HttpStatusCode.Unauthorized, (await _admin.GetAsync("status")).StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, (await _admin.GetAsync("missing")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _admin.GetAsync("accounts")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _admin.DeleteAsync($"accounts/{Guid.NewGuid()}")).StatusCode);
         }
     }
 
@@ -273,6 +275,144 @@ public class AdminTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsync("invites", CreateBody(body))).StatusCode);
     }
 
+    [Fact]
+    public async Task Accounts_AreListedNewestFirstWithoutSecretsOrContent()
+    {
+        var app = StartApp();
+        Assert.Equal("[]", await _admin.GetStringAsync("accounts"));
+        var anna = await RegisterAsync(app, "anna", "family");
+        await RegisterAsync(app, "bertil", "family");
+        await CreateTripAsync(anna);
+
+        var accounts = await ReadAsync(await _admin.GetAsync("accounts"));
+
+        Assert.Equal(["bertil", "anna"], accounts.EnumerateArray().Select(x => x.GetProperty("name").GetString()));
+        Assert.Equal(["id", "name", "createdAt", "storageBytes"], accounts[1].EnumerateObject().Select(x => x.Name));
+        Assert.EndsWith("Z", accounts[1].GetProperty("createdAt").GetString());
+        Assert.Equal(0, accounts[0].GetProperty("storageBytes").GetInt64());
+        Assert.Equal(
+            new FileInfo(TripsPath(accounts[1].GetProperty("id").GetString()!)).Length,
+            accounts[1].GetProperty("storageBytes").GetInt64());
+    }
+
+    [Fact]
+    public async Task DeletedAccount_LeavesNothingBehindAndOthersUntouched()
+    {
+        var app = StartApp();
+        var anna = await RegisterAsync(app, "anna", "family");
+        var annasPhone = await app.LoginAsync("anna");
+        var bertil = await RegisterAsync(app, "bertil", "family");
+        await CreateTripAsync(anna);
+        await CreateTripAsync(bertil);
+        var annasId = await GetAccountIdAsync("anna");
+        var bertilsId = await GetAccountIdAsync("bertil");
+        var oldCopy = Path.Combine(_directory, "Data", "travel-old-1.json");
+        await File.WriteAllTextAsync(
+            oldCopy, $$"""[{"UserId":"{{annasId}}","Title":"A"},{"UserId":"{{bertilsId}}","Title":"B"},{"Title":"C"}]""");
+        await File.WriteAllTextAsync(TripsPath(annasId) + ".tmp", "interrupted");
+        var bertilsTrips = await File.ReadAllTextAsync(TripsPath(bertilsId));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.DeleteAsync($"accounts/{annasId}")).StatusCode);
+
+        foreach (var file in Directory.GetFiles(Path.Combine(_directory, "Data"), "*", SearchOption.AllDirectories))
+        {
+            Assert.DoesNotContain(annasId, file);
+            Assert.DoesNotContain(annasId, await File.ReadAllTextAsync(file));
+        }
+        foreach (var client in new[] { anna, annasPhone })
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/travel")).StatusCode);
+            var me = await client.GetFromJsonAsync<JsonElement>("/api/auth/me");
+            Assert.Equal(JsonValueKind.Null, me.GetProperty("username").ValueKind);
+        }
+        var login = await app.CreateClient().PostAsJsonAsync(
+            "/api/auth/login", new { username = "anna", password = "test-password" });
+        Assert.Equal(HttpStatusCode.Unauthorized, login.StatusCode);
+
+        Assert.Equal(bertilsTrips, await File.ReadAllTextAsync(TripsPath(bertilsId)));
+        Assert.Single((await bertil.GetFromJsonAsync<List<JsonElement>>("/api/travel"))!);
+        var copies = JsonDocument.Parse(await File.ReadAllTextAsync(oldCopy)).RootElement;
+        Assert.Equal(["B", "C"], copies.EnumerateArray().Select(x => x.GetProperty("Title").GetString()));
+        var usage = (await ReadAsync(await _admin.GetAsync("status"))).GetProperty("usage");
+        Assert.Equal(1, usage.GetProperty("accounts").GetInt32());
+        Assert.Equal(1, usage.GetProperty("aiToday").GetInt32());
+    }
+
+    [Fact]
+    public async Task DeletedAccount_WithTheSameNameAgain_StartsEmptyAndOldLoginsStayOut()
+    {
+        var app = StartApp();
+        var old = await RegisterAsync(app, "anna", "family");
+        await CreateTripAsync(old);
+        await _admin.DeleteAsync($"accounts/{await GetAccountIdAsync("anna")}");
+
+        var created = await RegisterAsync(app, "anna", "family");
+
+        Assert.Empty((await created.GetFromJsonAsync<List<JsonElement>>("/api/travel"))!);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await old.GetAsync("/api/travel")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("rebuild")]
+    [InlineData("chat")]
+    public async Task DeletedAccount_IsNotBroughtBackByARunningRequest(string action)
+    {
+        var client = await RegisterAsync(StartApp(), "anna", "family");
+        var trip = await ReadAsync(await CreateTripAsync(client));
+        var tripUrl = $"/api/travel/{trip.GetProperty("id").GetString()}";
+        var id = await GetAccountIdAsync("anna");
+        _ai.BeforeAnswer = async () =>
+            Assert.Equal(HttpStatusCode.NoContent, (await _admin.DeleteAsync($"accounts/{id}")).StatusCode);
+
+        var response = action switch
+        {
+            "create" => await CreateTripAsync(client),
+            "rebuild" => await client.PutAsJsonAsync(tripUrl, TripRequest),
+            _ => await client.PostAsJsonAsync($"{tripUrl}/chat", new { message = "Hello" }),
+        };
+
+        Assert.Equal(2, _ai.Calls);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_directory, "Data", "trips")));
+        Assert.DoesNotContain(id, await File.ReadAllTextAsync(Path.Combine(_directory, "Data", "ai-usage.json")));
+    }
+
+    [Fact]
+    public async Task DeleteAccount_FinishesAnInterruptedRemoval()
+    {
+        await RegisterAsync(StartApp(), "anna", "family");
+        var id = Guid.NewGuid().ToString();
+        await _admin.GetAsync("accounts");
+        await File.WriteAllTextAsync(TripsPath(id), "[]");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.DeleteAsync($"accounts/{id}")).StatusCode);
+
+        Assert.False(File.Exists(TripsPath(id)));
+    }
+
+    [Theory]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    [InlineData("42")]
+    [InlineData("..%2Fusers")]
+    [InlineData("..%5Cusers")]
+    public async Task DeleteAccount_WithUnknownId_ChangesNothing(string id)
+    {
+        var client = await RegisterAsync(StartApp(), "anna", "family");
+        await CreateTripAsync(client);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.DeleteAsync($"accounts/{id}")).StatusCode);
+
+        Assert.Single((await client.GetFromJsonAsync<List<JsonElement>>("/api/travel"))!);
+    }
+
+    private string TripsPath(string userId) => Path.Combine(_directory, "Data", "trips", userId + ".json");
+
+    private async Task<string> GetAccountIdAsync(string name)
+        => (await ReadAsync(await _admin.GetAsync("accounts"))).EnumerateArray()
+            .Single(account => account.GetProperty("name").GetString() == name)
+            .GetProperty("id").GetString()!;
+
     private TravelApp StartApp(string key = Key, string sharedCode = "family")
     {
         var app = new TravelApp(_directory, _ai.Address, new UsageLimits(), _time) { AdminKey = key, AdminPort = _port };
@@ -291,8 +431,11 @@ public class AdminTests : IAsyncLifetime
         return await app.LoginAsync(username);
     }
 
+    private static object TripRequest
+        => new { documents = new[] { new { fileName = "a.pdf", pageCount = 1, text = "text" } } };
+
     private static Task<HttpResponseMessage> CreateTripAsync(HttpClient client)
-        => client.PostAsJsonAsync("/api/travel", new { documents = new[] { new { fileName = "a.pdf", pageCount = 1, text = "text" } } });
+        => client.PostAsJsonAsync("/api/travel", TripRequest);
 
     private async Task<string> CreateInviteAsync(string note = "")
     {
