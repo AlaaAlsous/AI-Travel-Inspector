@@ -39,10 +39,29 @@ public class JsonUserRepository : IUserRepository
         finally { _lock.Release(); }
     }
 
-    public async Task<List<DateTime>> GetCreationTimesAsync()
+    public async Task<List<User>> GetAllAsync()
     {
         await _lock.WaitAsync();
-        try { return (await LoadAsync()).Select(user => user.CreatedAt).ToList(); }
+        try { return await LoadAsync(); }
+        finally { _lock.Release(); }
+    }
+
+    public async Task<bool> ExistsAsync(string id)
+    {
+        await _lock.WaitAsync();
+        try { return (await LoadAsync()).Any(user => user.Id == id); }
+        finally { _lock.Release(); }
+    }
+
+    public async Task DeleteAsync(string id)
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            var users = await LoadAsync();
+            if (users.RemoveAll(user => user.Id == id) > 0)
+                await SaveAsync(users);
+        }
         finally { _lock.Release(); }
     }
 

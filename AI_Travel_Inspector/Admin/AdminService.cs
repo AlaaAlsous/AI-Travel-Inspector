@@ -25,15 +25,15 @@ public class AdminService(
 
     public async Task<AdminStatus> GetStatusAsync()
     {
-        var createdAt = await users.GetCreationTimesAsync();
-        var (totalBytes, largestUserBytes) = await trips.GetStoredBytesAsync();
+        var accounts = await users.GetAllAsync();
+        var storedBytes = (await trips.GetStoredBytesByUserAsync()).Values;
         var newSince = Now - NewAccountPeriod;
 
         return new AdminStatus(ToDto(settingsStore.Current), new AdminUsage(
-            createdAt.Count,
-            createdAt.Count(time => time >= newSince),
-            totalBytes,
-            largestUserBytes,
+            accounts.Count,
+            accounts.Count(user => user.CreatedAt >= newSince),
+            storedBytes.Sum(),
+            storedBytes.DefaultIfEmpty().Max(),
             await aiUsage.GetCallsTodayAsync()));
     }
 
@@ -85,6 +85,25 @@ public class AdminService(
     }
 
     public Task DeleteInviteAsync(Guid id) => invites.DeleteAsync(id);
+
+    public async Task<IEnumerable<AdminAccount>> GetAccountsAsync()
+    {
+        var storedBytes = await trips.GetStoredBytesByUserAsync();
+        return (await users.GetAllAsync())
+            .OrderByDescending(user => user.CreatedAt)
+            .Select(user => new AdminAccount(
+                user.Id, user.Username, user.CreatedAt, storedBytes.GetValueOrDefault(user.Id)));
+    }
+
+    public async Task DeleteAccountAsync(Guid id)
+    {
+        // The account goes first: that logs the person out and stops running requests from saving again.
+        // The rest is removed also when the account is gone, so a new try finishes an interrupted removal.
+        var userId = id.ToString();
+        await users.DeleteAsync(userId);
+        await trips.DeleteAllAsync(userId);
+        await aiUsage.DeleteUserAsync(userId);
+    }
 
     private static (AppSettings? Settings, string? Error) Apply(AppSettings settings, JsonElement changes)
     {

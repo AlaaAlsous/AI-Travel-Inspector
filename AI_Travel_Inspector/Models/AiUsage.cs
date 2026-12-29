@@ -12,4 +12,5 @@ public enum AiCallResult
     UserLimitReached,
     TotalLimitReached,
     Paused,
+    AccountRemoved,
 }

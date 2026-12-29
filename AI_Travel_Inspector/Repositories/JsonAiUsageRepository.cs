@@ -10,12 +10,14 @@ public class JsonAiUsageRepository : IAiUsageRepository
     private readonly JsonSerializerOptions _options = new() { WriteIndented = true };
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly SettingsStore _settings;
+    private readonly IUserRepository _users;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<JsonAiUsageRepository> _logger;
 
     public JsonAiUsageRepository(
         IWebHostEnvironment env,
         SettingsStore settings,
+        IUserRepository users,
         TimeProvider timeProvider,
         ILogger<JsonAiUsageRepository> logger)
     {
@@ -23,6 +25,7 @@ public class JsonAiUsageRepository : IAiUsageRepository
         Directory.CreateDirectory(dataDirectory);
         _filePath = Path.Combine(dataDirectory, "ai-usage.json");
         _settings = settings;
+        _users = users;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -36,6 +39,10 @@ public class JsonAiUsageRepository : IAiUsageRepository
         await _lock.WaitAsync();
         try
         {
+            // Checked inside the lock, so a call that is already running cannot bring back a removed row.
+            if (!await _users.ExistsAsync(userId))
+                return AiCallResult.AccountRemoved;
+
             var usage = await LoadTodayAsync();
 
             var userCalls = usage.CallsByUser.GetValueOrDefault(userId);
@@ -55,6 +62,18 @@ public class JsonAiUsageRepository : IAiUsageRepository
     {
         await _lock.WaitAsync();
         try { return (await LoadTodayAsync()).CallsByUser.Values.Sum(); }
+        finally { _lock.Release(); }
+    }
+
+    public async Task DeleteUserAsync(string userId)
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            var usage = await LoadAsync();
+            if (usage.CallsByUser.Remove(userId))
+                await SaveAsync(usage);
+        }
         finally { _lock.Release(); }
     }
 

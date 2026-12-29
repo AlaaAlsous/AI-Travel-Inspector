@@ -156,6 +156,8 @@ public class GenerativeAiService
         var result = await _usageRepository.TryAddCallAsync(userId);
         if (result == AiCallResult.Paused)
             throw new AiLimitReachedException("The AI is paused right now. Try again later.");
+        if (result == AiCallResult.AccountRemoved)
+            throw new AiLimitReachedException("This account has been removed.");
         if (result == AiCallResult.UserLimitReached)
             throw new AiLimitReachedException(
                 "You have used all your AI requests for today. Try again tomorrow (the limit resets at 00:00 UTC).");

@@ -54,6 +54,15 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return Task.CompletedTask;
         };
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var users = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
+            if (context.Principal is { } user && await users.ExistsAsync(GetUserId(user)))
+                return;
+
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync();
+        };
     });
 builder.Services.AddAuthorization();
 
@@ -192,12 +201,12 @@ api.MapPost("/travel", async (
         var userId = GetUserId(user);
         var space = await repository.CheckSpaceAsync(new TravelPlan { UserId = userId, Documents = request.Documents });
         if (space != StorageResult.Allowed)
-            return StorageFull(space, settings.Current);
+            return NotSaved(space, settings.Current);
 
         var plan = await generativeService.BuildPlanAsync(userId, request.Documents);
         plan.UserId = userId;
         var saved = await repository.AddAsync(plan);
-        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, settings.Current);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : NotSaved(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
     {
@@ -239,7 +248,7 @@ api.MapPost("/travel/{id}/chat", async (
         plan.ChatHistory = history.Append(question).ToList();
         var space = await repository.CheckSpaceAsync(plan);
         if (space != StorageResult.Allowed)
-            return StorageFull(space, settings.Current);
+            return NotSaved(space, settings.Current);
 
         var answer = await generativeService.ChatAsync(plan, request.Message, history);
 
@@ -250,7 +259,7 @@ api.MapPost("/travel/{id}/chat", async (
         var saved = await repository.UpdateAsync(plan);
         return saved == StorageResult.Allowed
             ? Results.Ok(new { answer, history = plan.ChatHistory })
-            : StorageFull(saved, settings.Current);
+            : NotSaved(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
     {
@@ -295,7 +304,7 @@ api.MapPut("/travel/{id}", async (
         };
         var space = await repository.CheckSpaceAsync(draft);
         if (space != StorageResult.Allowed)
-            return StorageFull(space, settings.Current);
+            return NotSaved(space, settings.Current);
 
         var plan = await generativeService.BuildPlanAsync(existing.UserId, request.Documents);
 
@@ -305,7 +314,7 @@ api.MapPut("/travel/{id}", async (
         plan.ChatHistory = existing.ChatHistory;
 
         var saved = await repository.UpdateAsync(plan);
-        return saved == StorageResult.Allowed ? Results.Ok(plan) : StorageFull(saved, settings.Current);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : NotSaved(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
     {
@@ -369,18 +378,21 @@ static Task SignInAsync(HttpContext context, User user)
         AuthService.CreatePrincipal(user),
         new AuthenticationProperties { IsPersistent = true });
 
-static IResult StorageFull(StorageResult result, AppSettings settings)
-    => result == StorageResult.TotalLimitReached
-        ? Results.Json(
+static IResult NotSaved(StorageResult result, AppSettings settings)
+    => result switch
+    {
+        StorageResult.AccountRemoved => Results.Unauthorized(),
+        StorageResult.TotalLimitReached => Results.Json(
             new { error = "The app's storage is full, so nothing new can be saved right now. Your saved trips still work." },
-            statusCode: StatusCodes.Status507InsufficientStorage)
-        : Results.Json(
+            statusCode: StatusCodes.Status507InsufficientStorage),
+        _ => Results.Json(
             new
             {
                 error = $"Your storage is full ({settings.StorageBytesPerUser / (1024 * 1024)} MB). "
                     + "Delete a trip or remove some documents and try again.",
             },
-            statusCode: StatusCodes.Status413PayloadTooLarge);
+            statusCode: StatusCodes.Status413PayloadTooLarge),
+    };
 
 static int GetAiErrorStatus(Exception ex)
     => ex is ClientResultException { Status: 429 }

@@ -6,20 +6,29 @@ namespace AI_Travel_Inspector.Repositories;
 
 public class JsonTravelRepository : ITravelRepository
 {
+    private const string OldCopyPrefix = "travel-old-";
+
+    private readonly string _dataDirectory;
     private readonly string _directory;
     private readonly JsonSerializerOptions _options = new() { WriteIndented = true };
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly SettingsStore _settings;
+    private readonly IUserRepository _users;
     private readonly ILogger<JsonTravelRepository> _logger;
 
-    public JsonTravelRepository(IWebHostEnvironment env, SettingsStore settings, ILogger<JsonTravelRepository> logger)
+    public JsonTravelRepository(
+        IWebHostEnvironment env,
+        SettingsStore settings,
+        IUserRepository users,
+        ILogger<JsonTravelRepository> logger)
     {
-        var dataDirectory = Path.Combine(env.ContentRootPath, "Data");
-        _directory = Path.Combine(dataDirectory, "trips");
+        _dataDirectory = Path.Combine(env.ContentRootPath, "Data");
+        _directory = Path.Combine(_dataDirectory, "trips");
         Directory.CreateDirectory(_directory);
         _settings = settings;
+        _users = users;
         _logger = logger;
-        MoveTripsFromSharedFile(dataDirectory);
+        MoveTripsFromSharedFile();
     }
 
     public async Task<List<TravelPlan>> GetAllAsync(string userId)
@@ -72,7 +81,7 @@ public class JsonTravelRepository : ITravelRepository
             var plans = await LoadAsync(plan.UserId);
             var index = plans.FindIndex(x => x.Id == plan.Id);
             if (index < 0)
-                return StorageResult.Allowed;
+                return await _users.ExistsAsync(plan.UserId) ? StorageResult.Allowed : StorageResult.AccountRemoved;
 
             plans[index] = plan;
             return await SaveIfSpaceAsync(plan.UserId, plans);
@@ -97,22 +106,48 @@ public class JsonTravelRepository : ITravelRepository
         finally { _lock.Release(); }
     }
 
-    public async Task<(long Total, long LargestUser)> GetStoredBytesAsync()
+    public async Task DeleteAllAsync(string userId)
     {
         await _lock.WaitAsync();
         try
         {
-            var sizes = GetFileSizes().ToList();
-            return (sizes.Sum(), sizes.DefaultIfEmpty().Max());
+            File.Delete(GetFilePath(userId));
+            File.Delete(GetFilePath(userId) + ".tmp");
+            await DeleteFromOldCopiesAsync(userId);
         }
         finally { _lock.Release(); }
     }
 
-    private IEnumerable<long> GetFileSizes()
-        => new DirectoryInfo(_directory).EnumerateFiles("*.json").Select(file => file.Length);
+    public async Task<Dictionary<string, long>> GetStoredBytesByUserAsync()
+    {
+        await _lock.WaitAsync();
+        try { return GetFiles().ToDictionary(file => Path.GetFileNameWithoutExtension(file.Name), file => file.Length); }
+        finally { _lock.Release(); }
+    }
+
+    private async Task DeleteFromOldCopiesAsync(string userId)
+    {
+        foreach (var path in Directory.GetFiles(_dataDirectory, OldCopyPrefix + "*.json"))
+        {
+            var plans = Deserialize(await File.ReadAllBytesAsync(path));
+            if (plans.RemoveAll(plan => plan.UserId == userId) == 0)
+                continue;
+
+            if (plans.Count == 0)
+                File.Delete(path);
+            else
+                await WriteAsync(path, Serialize(plans));
+        }
+    }
+
+    private IEnumerable<FileInfo> GetFiles() => new DirectoryInfo(_directory).EnumerateFiles("*.json");
 
     private async Task<StorageResult> SaveIfSpaceAsync(string userId, List<TravelPlan> plans)
     {
+        // Checked inside the lock, so a request that is already running cannot bring back a removed file.
+        if (!await _users.ExistsAsync(userId))
+            return StorageResult.AccountRemoved;
+
         var content = Serialize(plans);
         var result = CheckSpace(userId, content.Length);
         if (result == StorageResult.Allowed)
@@ -132,7 +167,7 @@ public class JsonTravelRepository : ITravelRepository
         if (newBytes > settings.StorageBytesPerUser)
             return StorageResult.UserLimitReached;
 
-        var totalBytes = GetFileSizes().Sum();
+        var totalBytes = GetFiles().Sum(x => x.Length);
         return totalBytes - currentBytes + newBytes > settings.StorageBytesTotal
             ? StorageResult.TotalLimitReached
             : StorageResult.Allowed;
@@ -146,17 +181,18 @@ public class JsonTravelRepository : ITravelRepository
             : new List<TravelPlan>();
     }
 
-    private async Task SaveAsync(string userId, byte[] content)
+    private Task SaveAsync(string userId, byte[] content) => WriteAsync(GetFilePath(userId), content);
+
+    private static async Task WriteAsync(string filePath, byte[] content)
     {
-        var filePath = GetFilePath(userId);
         await File.WriteAllBytesAsync(filePath + ".tmp", content);
         File.Move(filePath + ".tmp", filePath, overwrite: true);
     }
 
     // Earlier versions kept the trips of all users in one file. It is renamed and kept as a copy.
-    private void MoveTripsFromSharedFile(string dataDirectory)
+    private void MoveTripsFromSharedFile()
     {
-        var sharedPath = Path.Combine(dataDirectory, "travel.json");
+        var sharedPath = Path.Combine(_dataDirectory, "travel.json");
         if (!File.Exists(sharedPath))
             return;
 
@@ -176,7 +212,7 @@ public class JsonTravelRepository : ITravelRepository
             File.Move(filePath + ".tmp", filePath, overwrite: true);
         }
 
-        File.Move(sharedPath, Path.Combine(dataDirectory, $"travel-old-{DateTime.UtcNow:yyyyMMddHHmmssfff}.json"));
+        File.Move(sharedPath, Path.Combine(_dataDirectory, $"{OldCopyPrefix}{DateTime.UtcNow:yyyyMMddHHmmssfff}.json"));
         _logger.LogInformation("Moved {Count} trips to one file per user", sharedPlans.Count);
     }
 

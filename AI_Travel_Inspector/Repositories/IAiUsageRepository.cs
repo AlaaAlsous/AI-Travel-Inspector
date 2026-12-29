@@ -6,4 +6,5 @@ public interface IAiUsageRepository
 {
     Task<AiCallResult> TryAddCallAsync(string userId);
     Task<int> GetCallsTodayAsync();
+    Task DeleteUserAsync(string userId);
 }

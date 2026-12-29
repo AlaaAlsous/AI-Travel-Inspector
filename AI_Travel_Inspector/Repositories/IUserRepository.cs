@@ -6,5 +6,7 @@ public interface IUserRepository
 {
     Task<User?> GetByUsernameAsync(string username);
     Task<bool> TryAddAsync(User user);
-    Task<List<DateTime>> GetCreationTimesAsync();
+    Task<List<User>> GetAllAsync();
+    Task<bool> ExistsAsync(string id);
+    Task DeleteAsync(string id);
 }
