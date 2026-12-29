@@ -177,13 +177,18 @@ Appen lyssnar på port **8080**.
 
 Med `ADMIN_API_KEY` (minst 32 tecken) startar en admin-del på port **8090**. Där kan
 App Admin läsa status, ändra gränser, pausa AI, öppna eller stänga för nya konton
-och skapa inbjudningskoder som fungerar en gång i 7 dagar.
+och skapa inbjudningskoder som fungerar en gång i 7 dagar. Där går det också att se och
+ta bort konton.
 
 - Porten ska bara nås inom serverns interna nätverk. Lägg den aldrig under **Ports
   Exposes** eller **Port Mappings** i Coolify.
 - Tills en inställning ändras från App Admin gäller miljövariablerna. Därefter
   gäller de sparade värdena i `Data\app-settings.json`, även efter en omstart.
 - `REGISTRATION_CODE` fungerar bredvid engångskoderna så länge kod krävs.
+- Kontolistan visar användarnamn, när kontot skapades och hur mycket det sparar.
+  Lösenord, resor, dokument och chattar visas aldrig.
+- Ett borttaget konto försvinner med sina resor och sin AI-räknare, och personen
+  loggas ut direkt på alla enheter. Det går inte att ångra i appen.
 
 ## Data och säkerhet
 
