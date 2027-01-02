@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,6 +12,10 @@ namespace AI_Travel_Inspector.Services;
 
 public class AuthService
 {
+    private const int MaxEmailLength = 254;
+    private const string InvalidEmailError = "Enter a valid email address.";
+    private const string EmailTakenError = "That email address already has an account.";
+
     private readonly IUserRepository _repository;
     private readonly PasswordHasher<User> _hasher = new();
     private readonly IInviteRepository _invites;
@@ -28,8 +33,10 @@ public class AuthService
     public bool RegistrationCodeRequired => _settings.Current.Registration == RegistrationMode.Code;
     public bool RegistrationClosed => _settings.Current.Registration == RegistrationMode.Closed;
 
-    public async Task<(User? User, string? Error)> RegisterAsync(string username, string password, string code)
+    public async Task<(User? User, string? Error)> RegisterAsync(
+        string email, string username, string password, string code)
     {
+        email = NormalizeEmail(email);
         username = username.Trim();
 
         var registration = _settings.Current.Registration;
@@ -39,33 +46,60 @@ public class AuthService
         var needsInvite = registration == RegistrationMode.Code && !IsSharedCode(code);
         if (needsInvite && !await _invites.IsUsableAsync(code))
             return (null, "Wrong invite code.");
+        if (!IsValidEmail(email))
+            return (null, InvalidEmailError);
         if (!Regex.IsMatch(username, @"^[\p{L}\p{N}._-]{3,30}\z"))
             return (null, "Username must be 3-30 letters, digits, dots, dashes or underscores.");
         if (password.Length is < 8 or > 128)
             return (null, "Password must be 8-128 characters.");
 
-        var user = new User { Username = username };
+        var user = new User { Username = username, Email = email };
         user.PasswordHash = _hasher.HashPassword(user, password);
 
-        var isAdded = needsInvite
-            ? await _invites.UseAsync(code, () => _repository.TryAddAsync(user))
-            : await _repository.TryAddAsync(user);
-        return isAdded switch
+        var result = UserSaveResult.Saved;
+        async Task<bool> AddAsync() => (result = await _repository.TryAddAsync(user)) == UserSaveResult.Saved;
+
+        var isAdded = needsInvite ? await _invites.UseAsync(code, AddAsync) : await AddAsync();
+        if (isAdded is null)
+            return (null, "Wrong invite code.");
+
+        return result switch
         {
-            true => (user, null),
-            false => (null, "That username is taken."),
-            null => (null, "Wrong invite code."),
+            UserSaveResult.Saved => (user, null),
+            UserSaveResult.EmailTaken => (null, EmailTakenError),
+            _ => (null, "That username is taken."),
         };
     }
 
-    public async Task<User?> LoginAsync(string username, string password)
+    public Task<User?> GetAsync(string id) => _repository.GetAsync(id);
+
+    public async Task<string?> SetEmailAsync(string userId, string email, string password)
+    {
+        email = NormalizeEmail(email);
+        if (!IsValidEmail(email))
+            return InvalidEmailError;
+
+        var user = await _repository.GetAsync(userId);
+        if (user is null || password.Length > 128
+            || _hasher.VerifyHashedPassword(user, user.PasswordHash, password) == PasswordVerificationResult.Failed)
+            return "Wrong password.";
+
+        return await _repository.TrySetEmailAsync(userId, email) switch
+        {
+            UserSaveResult.Saved => null,
+            UserSaveResult.EmailTaken => EmailTakenError,
+            _ => "This account has been removed.",
+        };
+    }
+
+    public async Task<User?> LoginAsync(string emailOrUsername, string password)
     {
         if (password.Length > 128)
             return null;
 
-        var user = await _repository.GetByUsernameAsync(username.Trim());
+        var user = await _repository.GetByLoginAsync(NormalizeEmail(emailOrUsername));
 
-        // Unknown users take as long as known ones, so response time does not reveal which usernames exist.
+        // Unknown users take as long as known ones, so response time does not reveal which accounts exist.
         var result = _hasher.VerifyHashedPassword(
             user ?? new User(),
             user?.PasswordHash ?? _unknownUserHash,
@@ -78,6 +112,21 @@ public class AuthService
         => new(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, user.Id), new Claim(ClaimTypes.Name, user.Username)],
             CookieAuthenticationDefaults.AuthenticationScheme));
+
+    // Browsers turn a domain such as exämple.se into xn--exmple-cua.se in email fields, but not in text fields.
+    private static string NormalizeEmail(string email)
+    {
+        email = email.Trim();
+        var at = email.LastIndexOf('@');
+        if (at < 0)
+            return email;
+
+        try { return email[..(at + 1)] + new IdnMapping().GetAscii(email[(at + 1)..]); }
+        catch (ArgumentException) { return email; }
+    }
+
+    private static bool IsValidEmail(string email)
+        => email.Length <= MaxEmailLength && Regex.IsMatch(email, @"^[^\s@\p{C}]+@[^\s@\p{C}]+\.[^\s@\p{C}]+\z");
 
     private bool IsSharedCode(string code)
         => !string.IsNullOrEmpty(_settings.SharedCode)

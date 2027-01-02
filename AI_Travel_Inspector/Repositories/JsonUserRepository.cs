@@ -16,25 +16,60 @@ public class JsonUserRepository : IUserRepository
         _filePath = Path.Combine(dataDirectory, "users.json");
     }
 
-    public async Task<User?> GetByUsernameAsync(string username)
+    public async Task<User?> GetAsync(string id)
     {
         await _lock.WaitAsync();
-        try { return Find(await LoadAsync(), username); }
+        try { return (await LoadAsync()).FirstOrDefault(user => user.Id == id); }
         finally { _lock.Release(); }
     }
 
-    public async Task<bool> TryAddAsync(User user)
+    public async Task<User?> GetByLoginAsync(string emailOrUsername)
     {
         await _lock.WaitAsync();
         try
         {
             var users = await LoadAsync();
-            if (Find(users, user.Username) is not null)
-                return false;
+            // A username cannot contain @, so the two never match different accounts.
+            return emailOrUsername.Contains('@')
+                ? FindByEmail(users, emailOrUsername)
+                : FindByUsername(users, emailOrUsername);
+        }
+        finally { _lock.Release(); }
+    }
+
+    public async Task<UserSaveResult> TryAddAsync(User user)
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            var users = await LoadAsync();
+            if (FindByUsername(users, user.Username) is not null)
+                return UserSaveResult.UsernameTaken;
+            if (user.Email is not null && FindByEmail(users, user.Email) is not null)
+                return UserSaveResult.EmailTaken;
 
             users.Add(user);
             await SaveAsync(users);
-            return true;
+            return UserSaveResult.Saved;
+        }
+        finally { _lock.Release(); }
+    }
+
+    public async Task<UserSaveResult> TrySetEmailAsync(string id, string email)
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            var users = await LoadAsync();
+            var user = users.FirstOrDefault(user => user.Id == id);
+            if (user is null)
+                return UserSaveResult.AccountRemoved;
+            if (FindByEmail(users, email) is { } owner && owner != user)
+                return UserSaveResult.EmailTaken;
+
+            user.Email = email;
+            await SaveAsync(users);
+            return UserSaveResult.Saved;
         }
         finally { _lock.Release(); }
     }
@@ -65,8 +100,11 @@ public class JsonUserRepository : IUserRepository
         finally { _lock.Release(); }
     }
 
-    private static User? Find(List<User> users, string username)
+    private static User? FindByUsername(List<User> users, string username)
         => users.FirstOrDefault(user => user.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
+
+    private static User? FindByEmail(List<User> users, string email)
+        => users.FirstOrDefault(user => email.Equals(user.Email, StringComparison.OrdinalIgnoreCase));
 
     private async Task<List<User>> LoadAsync()
     {

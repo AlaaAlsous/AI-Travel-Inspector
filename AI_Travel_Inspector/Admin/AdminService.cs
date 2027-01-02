@@ -92,7 +92,7 @@ public class AdminService(
         return (await users.GetAllAsync())
             .OrderByDescending(user => user.CreatedAt)
             .Select(user => new AdminAccount(
-                user.Id, user.Username, user.CreatedAt, storedBytes.GetValueOrDefault(user.Id)));
+                user.Id, user.Email ?? user.Username, user.CreatedAt, storedBytes.GetValueOrDefault(user.Id)));
     }
 
     public async Task DeleteAccountAsync(Guid id)
