@@ -14,7 +14,8 @@
 AI Travel Inspector hjälper dig att samla resebokningar på ett ställe. Ladda upp
 flyg, hotell och aktivitetsdokument så läser appen av innehållet och en
 AI-modell skapar en strukturerad resplan. Du kan sedan ställa frågor om resan i en
-inbyggd chatt.
+inbyggd chatt. Har du inte bokat än kan du planera resan med AI:n först och lägga till
+dokumenten senare.
 
 Appens språk är engelska. Den har ingen databas: konton och resor sparas som JSON-filer
 på servern.
@@ -41,7 +42,11 @@ på servern.
    `TravelDocument` och `ChatTurn`.
 4. `JsonTravelRepository` sparar resorna lokalt i
    `AI_Travel_Inspector\Data\trips`, med en fil per användare.
-5. Den statiska frontendkoden i `wwwroot` visar resan och kommunicerar med
+5. `LiveOffers` söker flyg hos Kiwi.com, hotell via trivago och aktiviteter hos Peek, genom
+   de tjänster (MCP) som företagen har för AI-assistenter. Ingen nyckel behövs. AI-modellen
+   läser träffarna och skriver sitt svar utifrån dem. `BookingLinks` gör länkarna till vanliga
+   sökningar.
+6. Den statiska frontendkoden i `wwwroot` visar resan och kommunicerar med
    backendens API.
 
 Structured Outputs hjälper modellen att följa rätt format, men garanterar inte
@@ -56,8 +61,14 @@ skickas till modellen.
 - Skapar en resplan med resenärer, datum, sammanfattning och bokningsdelar.
 - Visar resan som en kronologisk tidslinje.
 - Sparar, öppnar, redigerar och tar bort resor.
+- Låter dig planera en resa och få förslag i chatten innan du har några dokument.
+- Söker riktiga flyg, hotell och aktiviteter från chatten, med priser och länkar för att boka.
+  För tåg, bussar, hyrbilar och restauranger visas en länk till en färdig sökning.
+- Ger förslag som passar det du har frågat om i dina andra resor.
+- Svarar på det språk du skriver på.
 - Låter dig chatta om resan och rensa chatthistoriken.
-- Har konton med inloggning, där varje användare bara ser sina egna resor.
+- Har konton där man loggar in med e-post eller användarnamn. Bara användarnamnet visas
+  i appen, och varje användare ser bara sina egna resor.
 - Kan installeras som app på mobil och dator.
 - Fungerar på mobil och har ljust och mörkt tema. Temat följer systemet tills du
   väljer själv med knappen.
@@ -66,6 +77,14 @@ Varje uppladdad fil får vara högst **20 MB**. Filer där OCR inte hittar läsb
 text kan inte användas.
 
 ### Använd appen
+
+Har du inte bokat än skriver du i chatten under **Plan A New Trip**. Första frågan sparas
+som en resa under **Saved Trips**. Öppna den när du har bokat och följ stegen nedan, så
+läggs filerna till i samma resa och chatten finns kvar. **New Trip** börjar en ny resa.
+
+Skriv varifrån du reser, datum och hur många ni är, så visar chatten flyg och hotell med
+priser. Själva bokningen och betalningen gör du hos Kiwi.com, trivago eller Peek. Kontrollera
+alltid pris, tider och villkor där.
 
 1. Välj eller dra in en eller flera bokningsfiler.
 2. Tryck **Extract Travel Information** för att läsa dokumenten.
@@ -87,13 +106,15 @@ Allt utom `/api/auth` kräver inloggning.
 | --- | --- | --- |
 | `GET` | `/api/auth/me` | Visa inloggad användare |
 | `POST` | `/api/auth/register` | Skapa konto |
-| `POST` | `/api/auth/login` | Logga in |
+| `POST` | `/api/auth/login` | Logga in med e-post eller användarnamn |
+| `POST` | `/api/auth/email` | Lägg till eller byt e-post, kräver inloggning och lösenord |
 | `POST` | `/api/auth/logout` | Logga ut |
 | `POST` | `/api/analyze` | OCR på en uppladdad fil |
 | `GET` | `/api/travel` | Lista sparade resor |
 | `POST` | `/api/travel` | Skapa en resa från extraherade dokument |
 | `GET` | `/api/travel/{id}` | Hämta en resa |
 | `PUT` | `/api/travel/{id}` | Bygg om en resa från dokumenten |
+| `POST` | `/api/travel/chat` | Ställ första frågan om en ny resa utan dokument |
 | `POST` | `/api/travel/{id}/chat` | Skicka ett chattmeddelande |
 | `DELETE` | `/api/travel/{id}` | Ta bort en resa |
 | `DELETE` | `/api/travel/{id}/chat` | Rensa en resas chatthistorik |
@@ -137,7 +158,7 @@ AI-Travel-Inspector/
 │  ├─ Services/                  OCR, AI, inloggning och gränser
 │  ├─ wwwroot/                   HTML, CSS, JavaScript och ikoner
 │  └─ Data/                      sparade konton och resor, skapas av appen
-└─ AI_Travel_Inspector.Tests/    tester för gränserna och admin-delen
+└─ AI_Travel_Inspector.Tests/    tester för konton, chatten, gränserna och admin-delen
 ```
 
 ---
@@ -232,7 +253,7 @@ ta bort konton.
 - Tills en inställning ändras från App Admin gäller miljövariablerna. Därefter
   gäller de sparade värdena i `Data\app-settings.json`, även efter en omstart.
 - `REGISTRATION_CODE` fungerar bredvid engångskoderna så länge kod krävs.
-- Kontolistan visar användarnamn, när kontot skapades och hur mycket det sparar.
+- Kontolistan visar e-post (användarnamn för äldre konton utan e-post), när kontot skapades och hur mycket det sparar.
   Lösenord, resor, dokument och chattar visas aldrig.
 - Ett borttaget konto försvinner med sina resor och sin AI-räknare, och personen
   loggas ut direkt på alla enheter. Det går inte att ångra i appen.
@@ -246,6 +267,9 @@ Inställningarna läses från miljövariabler, lokalt från `AI_Travel_Inspector
 `OPENAI_MAX_INPUT_CHARS` är valfri och begränsar hur mycket dokumenttext som
 skickas per anrop, eftersom gratisnivåer har låga gränser. Vill du använda Azure
 AI Document Intelligence fyller du även i `DOCUMENT_ENDPOINT` och `DOCUMENT_KEY`.
+
+`LIVE_TRAVEL_SEARCH=off` stänger av sökningen hos Kiwi.com, trivago och Peek. Då visas bara
+länkar till sökningar. Är den tom är sökningen på.
 
 Fyra valfria inställningar begränsar användningen. Är de tomma gäller värdena här:
 
@@ -266,10 +290,18 @@ under [Deployment](#deployment).
 - Dokument läses på den egna servern, om inte Azure har konfigurerats.
 - Den extraherade texten skickas till AI-tjänsten för att skapa resplanen och
   besvara chattfrågor.
+- Kiwi.com, trivago och Peek får bara orter, datum, antal vuxna, valuta, land och ett sökord.
+  De får inget om kontot, chatten eller dokumenten.
+- AI-tjänsten får också korta utdrag ur användarens egna tidigare frågor och resor, så att
+  förslagen passar. Andra användares resor skickas aldrig med. Tar man bort en resa används den
+  inte längre.
 - Resor, dokumenttext och chatthistorik sparas lokalt i `Data\trips`,
   med en fil per användare. En äldre `travel.json` delas upp automatiskt och
   sparas som `travel-old-<tid>.json`.
 - Chatthistoriken är begränsad till de senaste 40 meddelandena per resa.
+- E-post och användarnamn sparas i `Data\users.json`. E-postadressen kontrolleras inte
+  med något mejl. Konton från tiden före e-post loggar in med användarnamnet och kan
+  lägga till en adress i appen.
 - Lösenord sparas bara som hash i `Data\users.json`. Inloggningen ligger i en
   HttpOnly-cookie som gäller i 14 dagar.
 - Inloggning och registrering är begränsade till 20 försök per 15 minuter och
@@ -280,7 +312,8 @@ under [Deployment](#deployment).
 - Är `Data\app-settings.json` skadad stängs nya konton tills inställningarna sparas
   igen. Resten av appen fungerar.
 - Varje anrop till AI-tjänsten räknas i `Data\ai-usage.json`: när en resa skapas
-  eller byggs om och för varje chattfråga. Räkningen börjar om 00:00 UTC. När
+  eller byggs om och för varje chattfråga. En fråga som hittar flyg, hotell eller aktiviteter
+  räknas som två. Räkningen börjar om 00:00 UTC. När
   gränsen är nådd fungerar resten av appen som vanligt.
 - Sparade resor, med dokumenttext och chatt, får som standard ta högst 50 MB per användare
   och 5 GB för alla tillsammans.
@@ -293,9 +326,12 @@ under [Deployment](#deployment).
 AI Travel Inspector collects travel bookings in one place. You upload flight, hotel and
 activity documents, the app reads them with OCR, and an AI model turns them into a
 structured trip plan with a timeline. You can then ask questions about the trip in a
-built-in chat. The user interface is in English.
+built-in chat. You can also plan a trip with the AI before you have booked anything, and add
+the documents later. The chat finds real flights, hotels and activities with prices and
+booking links, and answers in the language you write in. The user interface is in English.
 
-Every user has an account and only sees their own trips. The app limits the number of AI
+Every user has an account, logs in with an email address or username, and only sees their
+own trips. The app limits the number of AI
 requests per day and the amount of stored data. Always check dates, times, names and
 booking references against the original documents, because the AI model can be wrong.
 
