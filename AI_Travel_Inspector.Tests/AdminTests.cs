@@ -286,7 +286,7 @@ public class AdminTests : IAsyncLifetime
 
         var accounts = await ReadAsync(await _admin.GetAsync("accounts"));
 
-        Assert.Equal(["bertil", "anna"], accounts.EnumerateArray().Select(x => x.GetProperty("name").GetString()));
+        Assert.Equal(["bertil@example.com", "anna@example.com"], accounts.EnumerateArray().Select(x => x.GetProperty("name").GetString()));
         Assert.Equal(["id", "name", "createdAt", "storageBytes"], accounts[1].EnumerateObject().Select(x => x.Name));
         Assert.EndsWith("Z", accounts[1].GetProperty("createdAt").GetString());
         Assert.Equal(0, accounts[0].GetProperty("storageBytes").GetInt64());
@@ -408,9 +408,9 @@ public class AdminTests : IAsyncLifetime
 
     private string TripsPath(string userId) => Path.Combine(_directory, "Data", "trips", userId + ".json");
 
-    private async Task<string> GetAccountIdAsync(string name)
+    private async Task<string> GetAccountIdAsync(string username)
         => (await ReadAsync(await _admin.GetAsync("accounts"))).EnumerateArray()
-            .Single(account => account.GetProperty("name").GetString() == name)
+            .Single(account => account.GetProperty("name").GetString() == $"{username}@example.com")
             .GetProperty("id").GetString()!;
 
     private TravelApp StartApp(string key = Key, string sharedCode = "family")
@@ -423,7 +423,8 @@ public class AdminTests : IAsyncLifetime
     }
 
     private static Task<HttpResponseMessage> PostAccountAsync(TravelApp app, string username, string code)
-        => app.CreateClient().PostAsJsonAsync("/api/auth/register", new { username, password = "test-password", code });
+        => app.CreateClient().PostAsJsonAsync("/api/auth/register",
+            new { email = $"{username}@example.com", username, password = "test-password", code });
 
     private static async Task<HttpClient> RegisterAsync(TravelApp app, string username, string code)
     {

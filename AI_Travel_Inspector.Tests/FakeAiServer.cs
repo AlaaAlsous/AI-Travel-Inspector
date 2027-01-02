@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -23,6 +24,9 @@ public class FakeAiServer : IAsyncDisposable
         _app.MapPost("/chat/completions", async (HttpContext context) =>
         {
             Interlocked.Increment(ref _calls);
+            var request = await new StreamReader(context.Request.Body).ReadToEndAsync();
+            LastRequest = request;
+            Requests.Enqueue(request);
             if (BeforeAnswer is not null)
                 await BeforeAnswer();
             if (FailureStatus is not null)
@@ -40,13 +44,16 @@ public class FakeAiServer : IAsyncDisposable
                 model = "test",
                 choices = new[]
                 {
-                    new { index = 0, finish_reason = "stop", message = new { role = "assistant", content = PlanJson } },
+                    new { index = 0, finish_reason = "stop", message = new { role = "assistant", content = Answers.TryDequeue(out var answer) ? answer : PlanJson } },
                 },
             }), "application/json");
         });
     }
 
     public int Calls => _calls;
+    public ConcurrentQueue<string> Requests { get; } = new();
+    public ConcurrentQueue<string> Answers { get; } = new();
+    public string LastRequest { get; private set; } = "";
     public int? FailureStatus { get; set; }
     public string? RetryAfter { get; set; }
     public Func<Task>? BeforeAnswer { get; set; }

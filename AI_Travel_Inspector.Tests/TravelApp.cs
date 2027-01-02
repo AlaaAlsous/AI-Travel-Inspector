@@ -27,6 +27,7 @@ public class TravelApp : WebApplicationFactory<Program>
 
     public string AdminKey { get; init; } = "";
     public int AdminPort { get; init; }
+    public FakeTravelSites TravelSites { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -38,13 +39,14 @@ public class TravelApp : WebApplicationFactory<Program>
         {
             services.AddSingleton(_limits);
             services.AddSingleton(_timeProvider);
+            services.AddHttpClient<LiveOffers>().ConfigurePrimaryHttpMessageHandler(() => TravelSites);
         });
     }
 
     public async Task<HttpClient> RegisterAsync(string username)
     {
         var client = CreateClient();
-        var response = await client.PostAsJsonAsync("/api/auth/register", new { username, password = "test-password" });
+        var response = await client.PostAsJsonAsync("/api/auth/register", new { email = $"{username}@example.com", username, password = "test-password" });
         response.EnsureSuccessStatusCode();
         return client;
     }
