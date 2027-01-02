@@ -73,18 +73,19 @@ public class JsonTravelRepository : ITravelRepository
         finally { _lock.Release(); }
     }
 
-    public async Task<StorageResult> UpdateAsync(TravelPlan plan)
+    // The change gets the saved trip, so an AI answer that took long does not undo what was saved meanwhile.
+    public async Task<StorageResult> UpdateAsync(string userId, string id, Func<TravelPlan, TravelPlan> change)
     {
         await _lock.WaitAsync();
         try
         {
-            var plans = await LoadAsync(plan.UserId);
-            var index = plans.FindIndex(x => x.Id == plan.Id);
+            var plans = await LoadAsync(userId);
+            var index = plans.FindIndex(x => x.Id == id);
             if (index < 0)
-                return await _users.ExistsAsync(plan.UserId) ? StorageResult.Allowed : StorageResult.AccountRemoved;
+                return await _users.ExistsAsync(userId) ? StorageResult.TripRemoved : StorageResult.AccountRemoved;
 
-            plans[index] = plan;
-            return await SaveIfSpaceAsync(plan.UserId, plans);
+            plans[index] = change(plans[index]);
+            return await SaveIfSpaceAsync(userId, plans);
         }
         finally { _lock.Release(); }
     }

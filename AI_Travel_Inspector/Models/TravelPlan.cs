@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AI_Travel_Inspector.Models;
 
 public class TravelPlan
@@ -14,6 +16,9 @@ public class TravelPlan
     public List<TravelDocument> Documents { get; set; } = new();
     public List<ChatTurn> ChatHistory { get; set; } = new();
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    [JsonIgnore]
+    public bool IsIdea => Documents.Count == 0 && Segments.Count == 0;
 }
 
 public class TripSegment
@@ -38,4 +43,7 @@ public class ChatTurn
 {
     public string Role { get; set; } = "";
     public string Content { get; set; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<BookingSuggestion>? Bookings { get; set; }
 }

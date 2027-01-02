@@ -6,4 +6,5 @@ public enum StorageResult
     UserLimitReached,
     TotalLimitReached,
     AccountRemoved,
+    TripRemoved,
 }
