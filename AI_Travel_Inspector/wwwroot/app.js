@@ -1,5 +1,8 @@
 const documents = [];
 let currentPlan = null;
+// Changes when another trip is shown, so a late answer never ends up in the wrong chat.
+let viewId = 0;
+let isBuilding = false;
 const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
 
 const TRASH_ICON = `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /></svg>`;
@@ -129,20 +132,34 @@ function renderDocuments() {
     list.appendChild(li);
   });
 
-  btn.disabled = documents.length === 0;
+  const hint = document.getElementById("documentsHint");
+  hint.hidden = !isIdea(currentPlan);
+  hint.textContent = hint.hidden
+    ? ""
+    : `The files are added to "${currentPlan.title}", and its chat is kept. Choose New Trip for a separate trip.`;
+
+  btn.disabled = isBuilding || documents.length === 0;
+}
+
+function isIdea(plan) {
+  return !!plan && !plan.documents?.length && !plan.segments?.length;
 }
 
 async function buildPlan() {
-  const btn = document.getElementById("planBtn");
+  const sent = [...documents];
+  const startedFrom = viewId;
 
-  btn.disabled = true;
+  isBuilding = true;
+  renderDocuments();
   setStatus("✨ Asking the AI to summarize your trip...", false);
 
+  const idea = isIdea(currentPlan) ? currentPlan : null;
+
   try {
-    const response = await apiFetch("/api/travel", {
-      method: "POST",
+    const response = await apiFetch(idea ? `/api/travel/${idea.id}` : "/api/travel", {
+      method: idea ? "PUT" : "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documents }),
+      body: JSON.stringify({ documents: sent, addToExisting: !!idea }),
     });
 
     let data;
@@ -156,21 +173,58 @@ async function buildPlan() {
         data.error || data.detail || "Could not build the trip plan.",
       );
 
+    sent.forEach((doc) => {
+      const index = documents.indexOf(doc);
+      if (index >= 0) documents.splice(index, 1);
+    });
+    loadTrips();
+
+    const isStillShown = idea
+      ? currentPlan?.id === idea.id
+      : viewId === startedFrom;
+    if (!isStillShown) {
+      setStatus("✅ Your trip is ready under Saved Trips!", false);
+      return;
+    }
+
     currentPlan = data;
     renderPlan(data);
-    documents.length = 0;
-    renderDocuments();
     setStatus("✅ Your trip is ready!", false);
-    loadTrips();
     document.getElementById("planCard").scrollIntoView({ behavior: "smooth" });
   } catch (err) {
     setStatus("❌ " + err.message, true);
   } finally {
-    btn.disabled = false;
+    isBuilding = false;
+    renderDocuments();
   }
 }
 
+function startNewTrip() {
+  viewId++;
+  currentPlan = null;
+  document.getElementById("planCard").hidden = true;
+  document.getElementById("editCard").hidden = true;
+  renderChat([]);
+  renderDocuments();
+}
+
+function renderChat(history) {
+  const planning = !currentPlan || isIdea(currentPlan);
+  document.getElementById("appLayout").classList.toggle("planning", planning);
+  document.getElementById("chatTitle").textContent = currentPlan
+    ? "Chat With The Agent"
+    : "Plan A New Trip";
+  document.getElementById("chatIntro").hidden = !!currentPlan;
+  document.getElementById("clearChatBtn").hidden = !currentPlan;
+  document.getElementById("chatInput").placeholder = currentPlan
+    ? "Ask something about your trip..."
+    : "A warm week in March for two, from Stockholm...";
+  document.getElementById("chatMessages").innerHTML = "";
+  history.forEach((m) => appendChat(m.role, m.content, m.bookings));
+}
+
 function renderPlan(plan) {
+  viewId++;
   const card = document.getElementById("planCard");
   card.hidden = false;
 
@@ -196,7 +250,9 @@ function renderPlan(plan) {
   });
   travelers.hidden = !(plan.travelers && plan.travelers.length);
 
-  document.getElementById("planSummary").textContent = plan.summary || "";
+  document.getElementById("planSummary").textContent = isIdea(plan)
+    ? "Nothing booked yet. Keep planning in the chat, and add your booking files when you have them."
+    : plan.summary || "";
 
   const segments = document.getElementById("segmentsList");
   segments.innerHTML = "";
@@ -207,11 +263,8 @@ function renderPlan(plan) {
 
   document.getElementById("editCard").hidden = true;
 
-  const chatCard = document.getElementById("chatCard");
-  chatCard.hidden = false;
-  const chatMessages = document.getElementById("chatMessages");
-  chatMessages.innerHTML = "";
-  (plan.chatHistory || []).forEach((m) => appendChat(m.role, m.content));
+  renderChat(plan.chatHistory || []);
+  renderDocuments();
 }
 
 const SEGMENT_EMOJI = {
@@ -403,6 +456,7 @@ async function addEditFiles() {
 
 async function saveEdit() {
   if (!currentPlan) return;
+  const tripId = currentPlan.id;
 
   const status = document.getElementById("editStatus");
   const btn = document.getElementById("editSaveBtn");
@@ -418,7 +472,7 @@ async function saveEdit() {
   status.textContent = "✨ Rebuilding the plan with the AI...";
 
   try {
-    const response = await apiFetch(`/api/travel/${currentPlan.id}`, {
+    const response = await apiFetch(`/api/travel/${tripId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ documents: editDocuments }),
@@ -435,10 +489,15 @@ async function saveEdit() {
         data.error || data.detail || "Could not rebuild the plan.",
       );
 
+    loadTrips();
+    if (currentPlan?.id !== tripId) {
+      setStatus("✅ Your trip is updated under Saved Trips!", false);
+      return;
+    }
+
     currentPlan = data;
     document.getElementById("editCard").hidden = true;
     renderPlan(data);
-    loadTrips();
   } catch (err) {
     status.classList.add("error");
     status.textContent = "❌ " + err.message;
@@ -465,7 +524,6 @@ document.getElementById("editSaveBtn").addEventListener("click", saveEdit);
 
 async function sendChat(e) {
   e.preventDefault();
-  if (!currentPlan) return;
 
   const input = document.getElementById("chatInput");
   const sendBtn = document.getElementById("chatSendBtn");
@@ -473,13 +531,18 @@ async function sendChat(e) {
 
   if (!message) return;
 
+  const plan = currentPlan;
+  const sentFrom = viewId;
+  const isStillShown = () =>
+    plan ? currentPlan?.id === plan.id : viewId === sentFrom;
   appendChat("user", message);
   input.value = "";
   input.disabled = true;
   sendBtn.disabled = true;
 
   try {
-    const response = await apiFetch(`/api/travel/${currentPlan.id}/chat`, {
+    const url = plan ? `/api/travel/${plan.id}/chat` : "/api/travel/chat";
+    const response = await apiFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
@@ -494,18 +557,95 @@ async function sendChat(e) {
     if (!response.ok)
       throw new Error(data.error || data.detail || "Chat failed.");
 
-    appendChat("assistant", data.answer);
-    currentPlan.chatHistory = data.history;
+    if (!plan) loadTrips();
+    if (!isStillShown()) return;
+
+    if (plan) {
+      currentPlan.chatHistory = data.history;
+      renderChat(data.history);
+    } else {
+      currentPlan = data;
+      renderPlan(data);
+    }
   } catch (err) {
-    appendChat("assistant", "❌ " + err.message);
+    if (isStillShown()) appendChat("assistant", "❌ " + err.message);
+    else setStatus(`❌ Your question "${message}" failed: ${err.message}`, true);
   } finally {
     input.disabled = false;
     sendBtn.disabled = false;
-    input.focus();
+    input.focus({ preventScroll: true });
   }
 }
 
-function appendChat(role, content) {
+const BOOKING_EMOJI = {
+  ...SEGMENT_EMOJI,
+  Car: "🚗",
+  Restaurant: "🍽️",
+  Other: "🔎",
+};
+
+function createLink(url, className, text) {
+  const link = document.createElement("a");
+  link.className = className;
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = text;
+  return link;
+}
+
+function createOffer(offer) {
+  const row = createLink(offer.url, "offer", "");
+  [
+    ["offer-title", offer.title],
+    ["offer-price", offer.price],
+    ["booking-meta", offer.details],
+    ["offer-site", `Book on ${offer.site} ↗`],
+  ]
+    .filter(([, text]) => text)
+    .forEach(([className, text]) => {
+      const part = document.createElement("span");
+      part.className = className;
+      part.textContent = text;
+      row.appendChild(part);
+    });
+  return row;
+}
+
+function createBookingCard(booking) {
+  const card = document.createElement("div");
+  card.className = "booking";
+
+  const title = document.createElement("div");
+  title.className = "booking-title";
+  title.dir = "auto";
+  title.textContent = `${BOOKING_EMOJI[booking.type] || "🔎"} ${booking.title}`;
+  card.appendChild(title);
+
+  const facts = [];
+  if (booking.startDate)
+    facts.push([booking.startDate, booking.endDate].filter(Boolean).map(formatDate).join(" → "));
+  if (booking.adults)
+    facts.push(booking.adults === 1 ? "1 adult" : `${booking.adults} adults`);
+  if (facts.length) {
+    const meta = document.createElement("div");
+    meta.className = "booking-meta";
+    meta.textContent = facts.join(" · ");
+    card.appendChild(meta);
+  }
+
+  (booking.offers || []).forEach((offer) => card.appendChild(createOffer(offer)));
+
+  const links = document.createElement("div");
+  links.className = "booking-links";
+  booking.links.forEach(({ site, url }) => {
+    links.appendChild(createLink(url, "btn btn-sm", `${site} ↗`));
+  });
+  card.appendChild(links);
+  return card;
+}
+
+function appendChat(role, content, bookings) {
   const container = document.getElementById("chatMessages");
 
   const msg = document.createElement("div");
@@ -513,11 +653,20 @@ function appendChat(role, content) {
 
   const bubble = document.createElement("div");
   bubble.className = "chat-bubble";
-  bubble.textContent = content;
+  const text = document.createElement("div");
+  text.dir = "auto";
+  text.textContent = content;
+  bubble.appendChild(text);
+
+  (bookings || []).forEach((booking) =>
+    bubble.appendChild(createBookingCard(booking)),
+  );
 
   msg.appendChild(bubble);
   container.appendChild(msg);
-  container.scrollTop = container.scrollHeight;
+  // Long answers are read from the start.
+  container.scrollTop +=
+    msg.getBoundingClientRect().top - container.getBoundingClientRect().top;
 }
 
 async function loadTrips() {
@@ -554,7 +703,7 @@ async function loadTrips() {
 
       const emoji = document.createElement("span");
       emoji.className = "trip-emoji";
-      emoji.textContent = "✈️";
+      emoji.textContent = isIdea(trip) ? "💬" : "✈️";
 
       const wrap = document.createElement("div");
       wrap.className = "trip-title-wrap";
@@ -565,7 +714,7 @@ async function loadTrips() {
 
       const meta = document.createElement("div");
       meta.className = "trip-facts";
-      meta.textContent = trip.destination || "";
+      meta.textContent = isIdea(trip) ? "Planning" : trip.destination || "";
 
       wrap.append(title, meta);
 
@@ -641,10 +790,7 @@ async function deleteTrip(id, title) {
     return;
   }
 
-  document.getElementById("planCard").hidden = true;
-  document.getElementById("editCard").hidden = true;
-  document.getElementById("chatCard").hidden = true;
-  currentPlan = null;
+  if (currentPlan?.id === id) startNewTrip();
   loadTrips();
 }
 
@@ -743,6 +889,7 @@ async function apiFetch(url, options) {
 }
 
 function showAuth() {
+  document.getElementById("emailCard").hidden = true;
   document.getElementById("appLayout").hidden = true;
   document.getElementById("account").hidden = true;
   document.getElementById("authCard").hidden = false;
@@ -752,6 +899,19 @@ function setAuthMode(registerMode) {
   isRegisterMode = registerMode;
   const label = registerMode ? "Create Account" : "Log In";
   const passwordInput = document.getElementById("authPassword");
+  const usernameInput = document.getElementById("authUsername");
+
+  document.getElementById("authEmailField").hidden = !registerMode;
+  document.getElementById("authEmail").required = registerMode;
+  document.getElementById("authEmail").disabled = !registerMode;
+  document.getElementById("authUsernameLabel").textContent = registerMode
+    ? "Username (shown in the app)"
+    : "Email or username";
+  usernameInput.maxLength = registerMode ? 30 : 254;
+  if (registerMode && usernameInput.value.includes("@")) {
+    document.getElementById("authEmail").value = usernameInput.value;
+    usernameInput.value = "";
+  }
 
   document.getElementById("authTitle").textContent = label;
   document.getElementById("authSubmitBtn").textContent = label;
@@ -789,6 +949,7 @@ async function submitAuth(event) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          email: document.getElementById("authEmail").value,
           username: document.getElementById("authUsername").value,
           password: document.getElementById("authPassword").value,
           code: document.getElementById("authCode").value,
@@ -802,6 +963,51 @@ async function submitAuth(event) {
     location.reload();
   } catch (err) {
     status.textContent = "❌ " + err.message;
+    btn.disabled = false;
+  }
+}
+
+let accountEmail = null;
+
+function showEmailCard() {
+  document.getElementById("emailTitle").textContent = accountEmail
+    ? "Your Email"
+    : "Add Your Email";
+  document.getElementById("emailInput").value = accountEmail || "";
+  document.getElementById("emailPassword").value = "";
+  document.getElementById("emailStatus").textContent = "";
+  document.getElementById("emailCard").hidden = false;
+  window.scrollTo({ top: 0 });
+}
+
+async function saveEmail(event) {
+  event.preventDefault();
+  const btn = document.getElementById("emailSaveBtn");
+  const status = document.getElementById("emailStatus");
+  const email = document.getElementById("emailInput").value.trim();
+
+  btn.disabled = true;
+  status.textContent = "";
+
+  try {
+    const response = await apiFetch("/api/auth/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        password: document.getElementById("emailPassword").value,
+      }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || "Could not save the email.");
+    }
+    accountEmail = email;
+    document.getElementById("emailCard").hidden = true;
+    setStatus("✅ Your email is saved.", false);
+  } catch (err) {
+    status.textContent = "❌ " + err.message;
+  } finally {
     btn.disabled = false;
   }
 }
@@ -832,6 +1038,8 @@ async function start() {
     document.getElementById("accountName").textContent = data.username;
     document.getElementById("account").hidden = false;
     document.getElementById("appLayout").hidden = false;
+    accountEmail = data.email;
+    if (!accountEmail && !localStorage.getItem("email-later")) showEmailCard();
     loadTrips();
   } catch (err) {
     showAuth();
@@ -850,6 +1058,19 @@ matchMedia("(prefers-color-scheme: light)").addEventListener(
 );
 
 document.getElementById("authForm").addEventListener("submit", submitAuth);
+document.getElementById("emailForm").addEventListener("submit", saveEmail);
+document
+  .getElementById("accountName")
+  .addEventListener("click", showEmailCard);
+document.getElementById("emailCancelBtn").addEventListener("click", () => {
+  localStorage.setItem("email-later", "1");
+  document.getElementById("emailCard").hidden = true;
+});
+document.getElementById("newTripBtn").addEventListener("click", () => {
+  startNewTrip();
+  document.getElementById("chatCard").scrollIntoView({ behavior: "smooth" });
+  document.getElementById("chatInput").focus({ preventScroll: true });
+});
 document.getElementById("logoutBtn").addEventListener("click", logout);
 document
   .getElementById("authToggleBtn")

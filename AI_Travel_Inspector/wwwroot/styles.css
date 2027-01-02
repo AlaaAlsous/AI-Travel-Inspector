@@ -131,12 +131,30 @@ h1 {
 }
 
 .account-name {
+  min-height: 40px;
+  padding: 0 0.3rem;
+  font-family: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
   color: rgba(255, 255, 255, 0.9);
   font-size: 0.88rem;
   max-width: 10rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.account-name:hover {
+  text-decoration: underline;
+}
+
+.account-name:focus-visible {
+  outline-color: #fff;
+}
+
+.topbar-btn .logout-icon {
+  display: none;
 }
 
 .topbar-btn {
@@ -194,11 +212,10 @@ h1 {
 }
 
 .col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
   min-width: 0;
-}
-
-.col-full {
-  grid-column: 1 / -1;
 }
 
 .panel {
@@ -244,6 +261,10 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.new-trip-btn {
+  margin-left: auto;
+}
+
 .panel.collapsed .panel-head {
   margin-bottom: 0;
 }
@@ -257,29 +278,6 @@ h2 {
   align-items: center;
   gap: 0.5rem;
   flex-shrink: 0;
-}
-
-.placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-  color: var(--muted);
-  font-size: 0.95rem;
-  text-align: center;
-  padding: 3.5rem 1.5rem;
-  border: 1.5px dashed var(--border-strong);
-  border-radius: var(--radius);
-}
-
-.placeholder-icon {
-  font-size: 2.4rem;
-  line-height: 1.2;
-}
-
-#planCard:not([hidden]) ~ .placeholder,
-#editCard:not([hidden]) ~ .placeholder {
-  display: none;
 }
 
 .icon {
@@ -455,6 +453,10 @@ h2 {
   color: var(--muted);
   font-size: 0.88rem;
   margin-bottom: 0.9rem;
+}
+
+.documents-hint {
+  margin: 0.85rem 0 0;
 }
 
 .status {
@@ -677,6 +679,60 @@ h2 {
   border-bottom-left-radius: 4px;
 }
 
+.booking {
+  margin-top: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.booking-title {
+  font-weight: 600;
+}
+
+.booking-meta {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.offer {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  color: var(--text);
+  text-decoration: none;
+  background: var(--well);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.offer:hover {
+  border-color: var(--accent);
+}
+
+.offer-title,
+.offer-price {
+  font-weight: 600;
+}
+
+.offer-site {
+  color: var(--accent);
+  font-size: 0.85rem;
+}
+
+.booking-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.booking-links .btn {
+  text-decoration: none;
+}
+
 .chat-form {
   display: flex;
   gap: 0.5rem;
@@ -792,6 +848,10 @@ h2 {
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .planning .col-right {
+    order: -1;
+  }
 }
 
 @media (max-width: 760px) {
@@ -800,8 +860,24 @@ h2 {
   }
 
   .lead,
-  .account-name {
+  .logout-text {
     display: none;
+  }
+
+  .topbar-btn .logout-icon {
+    display: block;
+  }
+
+  #logoutBtn {
+    padding: 0;
+  }
+
+  .account {
+    gap: 0.4rem;
+  }
+
+  .account-name {
+    max-width: 5.5rem;
   }
 
   h1 {
@@ -822,7 +898,8 @@ h2 {
     gap: 1rem;
   }
 
-  .col-left {
+  .col-left,
+  .col-right {
     gap: 1rem;
   }
 
@@ -850,10 +927,6 @@ h2 {
 
   .segment:not(:last-child)::before {
     left: 1.05rem;
-  }
-
-  .placeholder {
-    padding: 2rem 1.25rem;
   }
 
   .chat {
