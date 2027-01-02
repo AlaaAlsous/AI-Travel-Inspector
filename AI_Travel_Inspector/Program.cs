@@ -27,6 +27,9 @@ builder.Services.AddSingleton(UsageLimits.FromEnvironment());
 builder.Services.AddSingleton<SettingsStore>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<GenerativeAiService>();
+builder.Services.AddHttpClient<LiveOffers>(client => client.MaxResponseContentBufferSize = 5 * 1024 * 1024)
+    .UseSocketsHttpHandler((handler, _) => handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5))
+    .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
 builder.Services.AddSingleton<ITravelRepository, JsonTravelRepository>();
 builder.Services.AddSingleton<IUserRepository, JsonUserRepository>();
 builder.Services.AddSingleton<IAiUsageRepository, JsonAiUsageRepository>();
@@ -91,9 +94,10 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
 
-app.MapGet("/api/auth/me", (ClaimsPrincipal user, AuthService authService) => Results.Ok(new
+app.MapGet("/api/auth/me", async (ClaimsPrincipal user, AuthService authService) => Results.Ok(new
 {
     username = user.Identity?.Name,
+    email = user.Identity?.IsAuthenticated == true ? (await authService.GetAsync(GetUserId(user)))?.Email : null,
     registrationCodeRequired = authService.RegistrationCodeRequired,
     registrationClosed = authService.RegistrationClosed,
 }));
@@ -101,7 +105,7 @@ app.MapGet("/api/auth/me", (ClaimsPrincipal user, AuthService authService) => Re
 app.MapPost("/api/auth/register", async (AuthRequest request, AuthService authService, HttpContext context) =>
 {
     var (user, error) = await authService.RegisterAsync(
-        request.Username ?? "", request.Password ?? "", request.Code ?? "");
+        request.Email ?? "", request.Username ?? "", request.Password ?? "", request.Code ?? "");
     if (user is null)
         return Results.BadRequest(new { error });
 
@@ -113,11 +117,17 @@ app.MapPost("/api/auth/login", async (AuthRequest request, AuthService authServi
 {
     var user = await authService.LoginAsync(request.Username ?? "", request.Password ?? "");
     if (user is null)
-        return Results.Json(new { error = "Wrong username or password." }, statusCode: StatusCodes.Status401Unauthorized);
+        return Results.Json(new { error = "Wrong email, username or password." }, statusCode: StatusCodes.Status401Unauthorized);
 
     await SignInAsync(context, user);
     return Results.Ok(new { username = user.Username });
 }).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/email", async (AuthRequest request, AuthService authService, ClaimsPrincipal user) =>
+{
+    var error = await authService.SetEmailAsync(GetUserId(user), request.Email ?? "", request.Password ?? "");
+    return error is null ? Results.NoContent() : Results.BadRequest(new { error });
+}).RequireAuthorization().RequireRateLimiting("auth");
 
 app.MapPost("/api/auth/logout", async (HttpContext context) =>
 {
@@ -222,6 +232,52 @@ api.MapPost("/travel", async (
     }
 }).DisableAntiforgery();
 
+// The first question about a new trip, before there are any documents. It is saved as a trip that files can be added to.
+api.MapPost("/travel/chat", async (
+    ChatRequest request,
+    GenerativeAiService generativeService,
+    ITravelRepository repository,
+    SettingsStore settings,
+    ILogger<Program> logger,
+    ClaimsPrincipal user) =>
+{
+    if (CheckMessage(request.Message) is { } messageError)
+        return Results.BadRequest(new { error = messageError });
+
+    try
+    {
+        var question = new ChatTurn { Role = "user", Content = request.Message };
+        var plan = new TravelPlan
+        {
+            UserId = GetUserId(user),
+            Title = CreateTitle(request.Message),
+            ChatHistory = [question],
+        };
+        var space = await repository.CheckSpaceAsync(plan);
+        if (space != StorageResult.Allowed)
+            return NotSaved(space, settings.Current);
+
+        var answer = await generativeService.ChatAsync(
+            plan, request.Message, [], await repository.GetAllAsync(plan.UserId));
+        plan.ChatHistory.Add(answer.ToTurn());
+
+        var saved = await repository.AddAsync(plan);
+        return saved == StorageResult.Allowed ? Results.Ok(plan) : NotSaved(saved, settings.Current);
+    }
+    catch (AiLimitReachedException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Chat failed for a new trip");
+        return Results.Problem(
+            title: "Chat failed",
+            detail: DescribeAiError(ex, "The assistant could not respond. Check the service configuration and try again."),
+            statusCode: GetAiErrorStatus(ex));
+    }
+}).DisableAntiforgery();
+
 api.MapPost("/travel/{id}/chat", async (
     string id,
     ChatRequest request,
@@ -231,10 +287,8 @@ api.MapPost("/travel/{id}/chat", async (
     ILogger<Program> logger,
     ClaimsPrincipal user) =>
 {
-    if (string.IsNullOrWhiteSpace(request.Message))
-        return Results.BadRequest(new { error = "Message is empty." });
-    if (request.Message.Length > 4000)
-        return Results.BadRequest(new { error = "Messages must be 4,000 characters or fewer." });
+    if (CheckMessage(request.Message) is { } messageError)
+        return Results.BadRequest(new { error = messageError });
 
     var plan = await repository.GetAsync(GetUserId(user), id);
     if (plan is null)
@@ -250,15 +304,21 @@ api.MapPost("/travel/{id}/chat", async (
         if (space != StorageResult.Allowed)
             return NotSaved(space, settings.Current);
 
-        var answer = await generativeService.ChatAsync(plan, request.Message, history);
+        var answer = await generativeService.ChatAsync(
+            plan, request.Message, history, await repository.GetAllAsync(plan.UserId));
 
-        history.Add(question);
-        history.Add(new ChatTurn { Role = "assistant", Content = answer });
-        plan.ChatHistory = history.TakeLast(MaxChatHistoryTurns).ToList();
-
-        var saved = await repository.UpdateAsync(plan);
+        var saved = await repository.UpdateAsync(plan.UserId, id, current =>
+        {
+            current.ChatHistory = current.ChatHistory
+                .Append(question)
+                .Append(answer.ToTurn())
+                .TakeLast(MaxChatHistoryTurns)
+                .ToList();
+            plan = current;
+            return current;
+        });
         return saved == StorageResult.Allowed
-            ? Results.Ok(new { answer, history = plan.ChatHistory })
+            ? Results.Ok(new { answer = answer.Text, history = plan.ChatHistory })
             : NotSaved(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
@@ -293,27 +353,51 @@ api.MapPut("/travel/{id}", async (
     if (existing is null)
         return Results.NotFound(new { error = "Trip not found." });
 
+    var documents = request.Documents;
+    if (request.AddToExisting)
+    {
+        // The browser sends the files again when it never got the answer, although they were saved.
+        var added = documents
+            .Where(document => !existing.Documents.Any(saved =>
+                saved.FileName == document.FileName && saved.Text == document.Text))
+            .ToList();
+        if (added.Count == 0)
+            return Results.Ok(existing);
+        documents = [.. existing.Documents, .. added];
+    }
+
     try
     {
         var draft = new TravelPlan
         {
             Id = existing.Id,
             UserId = existing.UserId,
-            Documents = request.Documents,
+            Documents = documents,
             ChatHistory = existing.ChatHistory,
         };
         var space = await repository.CheckSpaceAsync(draft);
         if (space != StorageResult.Allowed)
             return NotSaved(space, settings.Current);
 
-        var plan = await generativeService.BuildPlanAsync(existing.UserId, request.Documents);
+        var plan = await generativeService.BuildPlanAsync(existing.UserId, documents);
 
         plan.Id = existing.Id;
         plan.UserId = existing.UserId;
         plan.CreatedAt = existing.CreatedAt;
-        plan.ChatHistory = existing.ChatHistory;
 
-        var saved = await repository.UpdateAsync(plan);
+        var isChanged = false;
+        var saved = await repository.UpdateAsync(existing.UserId, id, current =>
+        {
+            isChanged = request.AddToExisting && current.Documents.Count != existing.Documents.Count;
+            if (isChanged)
+                return current;
+
+            plan.ChatHistory = current.ChatHistory;
+            return plan;
+        });
+        if (isChanged)
+            return Results.Conflict(new { error = "Files were added to this trip on another device at the same time. Try again to add yours too." });
+
         return saved == StorageResult.Allowed ? Results.Ok(plan) : NotSaved(saved, settings.Current);
     }
     catch (AiLimitReachedException ex)
@@ -336,8 +420,11 @@ api.MapDelete("/travel/{id}/chat", async (string id, ITravelRepository repositor
     if (plan is null)
         return Results.NotFound(new { error = "Trip not found." });
 
-    plan.ChatHistory = new List<ChatTurn>();
-    await repository.UpdateAsync(plan);
+    await repository.UpdateAsync(plan.UserId, id, current =>
+    {
+        current.ChatHistory = new List<ChatTurn>();
+        return current;
+    });
     return Results.NoContent();
 });
 
@@ -363,6 +450,22 @@ api.MapDelete("/travel/{id}", async (string id, ITravelRepository repository, Cl
 
 app.Run();
 
+static string? CheckMessage(string? message)
+    => string.IsNullOrWhiteSpace(message) ? "Message is empty."
+        : message.Length > 4000 ? "Messages must be 4,000 characters or fewer."
+        : null;
+
+static string CreateTitle(string message)
+{
+    const int maxLength = 60;
+    var title = message.ReplaceLineEndings(" ").Trim();
+    if (title.Length <= maxLength)
+        return title;
+
+    var end = char.IsHighSurrogate(title[maxLength - 1]) ? maxLength - 1 : maxLength;
+    return title[..end].TrimEnd() + "…";
+}
+
 static string GetUserId(ClaimsPrincipal user)
     => user.FindFirstValue(ClaimTypes.NameIdentifier)
         ?? throw new InvalidOperationException("The user has no id.");
@@ -382,6 +485,7 @@ static IResult NotSaved(StorageResult result, AppSettings settings)
     => result switch
     {
         StorageResult.AccountRemoved => Results.Unauthorized(),
+        StorageResult.TripRemoved => Results.NotFound(new { error = "Trip not found." }),
         StorageResult.TotalLimitReached => Results.Json(
             new { error = "The app's storage is full, so nothing new can be saved right now. Your saved trips still work." },
             statusCode: StatusCodes.Status507InsufficientStorage),
@@ -423,6 +527,7 @@ static string DescribeWait(ClientResultException ex)
 
 public class AuthRequest
 {
+    public string? Email { get; set; }
     public string? Username { get; set; }
     public string? Password { get; set; }
     public string? Code { get; set; }
@@ -431,6 +536,7 @@ public class AuthRequest
 public class PlanRequest
 {
     public List<TravelDocument> Documents { get; set; } = new();
+    public bool AddToExisting { get; set; }
 }
 
 public class ChatRequest
