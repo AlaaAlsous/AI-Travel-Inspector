@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" href="/icon-192.png?v=2" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
     <title>✈️ AI Travel Inspector</title>
-    <link rel="stylesheet" href="/styles.css?v=3" />
+    <link rel="stylesheet" href="/styles.css?v=4" />
     <script>
       function applyTheme() {
         const systemTheme = matchMedia("(prefers-color-scheme: light)").matches
@@ -25,7 +25,7 @@
       }
       applyTheme();
     </script>
-    <script src="/app.js?v=3" defer></script>
+    <script src="/app.js?v=4" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -383,8 +383,26 @@
 
         <section class="panel" id="chatCard">
           <div class="panel-head">
+            <button
+              type="button"
+              class="icon-btn full-only"
+              id="chatCloseBtn"
+              aria-label="Back to the trip"
+              title="Back (Esc)"
+            >
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 12H5M12 19l-7-7 7-7" />
+              </svg>
+            </button>
             <h2 id="chatTitle">Plan A New Trip</h2>
             <div class="head-actions">
+              <button
+                type="button"
+                class="btn btn-sm full-only"
+                id="chatNewBtn"
+              >
+                + New
+              </button>
               <button
                 type="button"
                 class="btn btn-ghost btn-sm"
@@ -392,6 +410,17 @@
                 hidden
               >
                 Clear Chat
+              </button>
+              <button
+                type="button"
+                class="icon-btn"
+                id="chatOpenBtn"
+                aria-label="Open the chat in full screen"
+                title="Full screen"
+              >
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                </svg>
               </button>
               <button
                 type="button"
@@ -423,15 +452,16 @@
               and questions. You book and pay on the booking site.
             </p>
             <div id="chatMessages" class="chat"></div>
+            <p id="chatStatus" class="status error full-only" role="alert"></p>
             <form id="chatForm" class="chat-form">
-              <input
-                type="text"
+              <textarea
                 id="chatInput"
                 class="text-input"
+                rows="1"
                 aria-label="Your question"
                 placeholder="A warm week in March for two, from Stockholm..."
                 autocomplete="off"
-              />
+              ></textarea>
               <button type="submit" id="chatSendBtn" class="btn btn-primary">
                 Send
               </button>

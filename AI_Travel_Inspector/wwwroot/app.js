@@ -200,6 +200,7 @@ async function buildPlan() {
 }
 
 function startNewTrip() {
+  document.getElementById("chatStatus").textContent = "";
   viewId++;
   currentPlan = null;
   document.getElementById("planCard").hidden = true;
@@ -211,9 +212,7 @@ function startNewTrip() {
 function renderChat(history) {
   const planning = !currentPlan || isIdea(currentPlan);
   document.getElementById("appLayout").classList.toggle("planning", planning);
-  document.getElementById("chatTitle").textContent = currentPlan
-    ? "Chat With The Agent"
-    : "Plan A New Trip";
+  renderChatTitle();
   document.getElementById("chatIntro").hidden = !!currentPlan;
   document.getElementById("clearChatBtn").hidden = !currentPlan;
   document.getElementById("chatInput").placeholder = currentPlan
@@ -221,6 +220,60 @@ function renderChat(history) {
     : "A warm week in March for two, from Stockholm...";
   document.getElementById("chatMessages").innerHTML = "";
   history.forEach((m) => appendChat(m.role, m.content, m.bookings));
+}
+
+function isChatOpen() {
+  return document.getElementById("chatCard").classList.contains("full");
+}
+
+function renderChatTitle() {
+  const title = isChatOpen() && currentPlan?.title;
+  document.getElementById("chatTitle").textContent =
+    title || (currentPlan ? "Chat With The Agent" : "Plan A New Trip");
+}
+
+function setChatOpen(open) {
+  const card = document.getElementById("chatCard");
+  card.classList.toggle("full", open);
+  document.body.classList.toggle("chat-open", open);
+  document
+    .querySelectorAll(".topbar, .col-left, #planCard, #editCard, #emailCard")
+    .forEach((element) => (element.inert = open));
+  if (open) card.classList.remove("collapsed");
+  document.getElementById("chatStatus").textContent = "";
+
+  renderChatTitle();
+  fitChatInput();
+  scrollToLastMessage();
+}
+
+// The page history gets a step, so the back button of a phone closes the chat and not the app.
+function openChat() {
+  if (isChatOpen()) return;
+  history.pushState({ chat: true }, "");
+  setChatOpen(true);
+  chatInput.focus({ preventScroll: true });
+}
+
+function closeChat() {
+  if (history.state?.chat) history.back();
+  else setChatOpen(false);
+}
+
+function fitChatInput() {
+  chatInput.style.height = "auto";
+  const border = chatInput.offsetHeight - chatInput.clientHeight;
+  chatInput.style.height = `${chatInput.scrollHeight + border}px`;
+}
+
+// The keyboard of a phone covers the page without making it smaller.
+function fitChatToScreen() {
+  const { height, offsetTop, scale } = window.visualViewport;
+  // Zooming in makes the visible part smaller too, but then the chat must keep its size.
+  if (scale > 1.01) return;
+  const style = document.documentElement.style;
+  style.setProperty("--chat-height", `${height}px`);
+  style.setProperty("--chat-top", `${offsetTop}px`);
 }
 
 function renderPlan(plan) {
@@ -323,7 +376,51 @@ function renderSegment(seg) {
 }
 
 const chatForm = document.getElementById("chatForm");
+const chatInput = document.getElementById("chatInput");
+const hasKeyboard = matchMedia("(hover: hover) and (pointer: fine)");
+
 chatForm.addEventListener("submit", sendChat);
+chatInput.addEventListener("click", openChat);
+chatInput.addEventListener("input", () => {
+  openChat();
+  fitChatInput();
+});
+chatInput.addEventListener("keydown", (event) => {
+  // On a phone the enter key makes a new line, and the button sends.
+  if (
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.isComposing ||
+    !hasKeyboard.matches
+  )
+    return;
+  event.preventDefault();
+  chatForm.requestSubmit();
+});
+document.getElementById("chatOpenBtn").addEventListener("click", openChat);
+document.getElementById("chatCloseBtn").addEventListener("click", closeChat);
+document.getElementById("chatNewBtn").addEventListener("click", () => {
+  startNewTrip();
+  chatInput.focus({ preventScroll: true });
+});
+document.addEventListener("keydown", (event) => {
+  if (
+    event.key === "Escape" &&
+    isChatOpen() &&
+    document.getElementById("modalOverlay").hidden
+  )
+    closeChat();
+});
+window.addEventListener("popstate", (event) => {
+  const isLoggedIn = !document.getElementById("appLayout").hidden;
+  setChatOpen(isLoggedIn && !!event.state?.chat);
+});
+window.addEventListener("resize", fitChatInput);
+if (window.visualViewport) {
+  visualViewport.addEventListener("resize", fitChatToScreen);
+  visualViewport.addEventListener("scroll", fitChatToScreen);
+  fitChatToScreen();
+}
 
 document.getElementById("clearChatBtn").addEventListener("click", clearChat);
 
@@ -525,7 +622,7 @@ document.getElementById("editSaveBtn").addEventListener("click", saveEdit);
 async function sendChat(e) {
   e.preventDefault();
 
-  const input = document.getElementById("chatInput");
+  const input = chatInput;
   const sendBtn = document.getElementById("chatSendBtn");
   const message = input.value.trim();
 
@@ -536,7 +633,10 @@ async function sendChat(e) {
   const isStillShown = () =>
     plan ? currentPlan?.id === plan.id : viewId === sentFrom;
   appendChat("user", message);
+  const waiting = appendWaiting();
+  document.getElementById("chatStatus").textContent = "";
   input.value = "";
+  fitChatInput();
   input.disabled = true;
   sendBtn.disabled = true;
 
@@ -568,12 +668,17 @@ async function sendChat(e) {
       renderPlan(data);
     }
   } catch (err) {
-    if (isStillShown()) appendChat("assistant", "❌ " + err.message);
-    else setStatus(`❌ Your question "${message}" failed: ${err.message}`, true);
+    waiting.remove();
+    if (isStillShown()) {
+      appendChat("assistant", "❌ " + err.message);
+      input.value = message;
+    } else setStatus(`❌ Your question "${message}" failed: ${err.message}`, true);
   } finally {
     input.disabled = false;
     sendBtn.disabled = false;
-    input.focus({ preventScroll: true });
+    fitChatInput();
+    // On a phone the keyboard would cover the answer.
+    if (hasKeyboard.matches) input.focus({ preventScroll: true });
   }
 }
 
@@ -581,6 +686,7 @@ const BOOKING_EMOJI = {
   ...SEGMENT_EMOJI,
   Car: "🚗",
   Restaurant: "🍽️",
+  Price: "💰",
   Other: "🔎",
 };
 
@@ -594,13 +700,13 @@ function createLink(url, className, text) {
   return link;
 }
 
-function createOffer(offer) {
+function createOffer(offer, type) {
   const row = createLink(offer.url, "offer", "");
   [
     ["offer-title", offer.title],
     ["offer-price", offer.price],
-    ["booking-meta", offer.details],
-    ["offer-site", `Book on ${offer.site} ↗`],
+    ["booking-meta", offer.details.replace(" · Back: ", "\nBack: ")],
+    ["offer-site", `${type === "Price" ? "Source:" : "Book on"} ${offer.site} ↗`],
   ]
     .filter(([, text]) => text)
     .forEach(([className, text]) => {
@@ -615,6 +721,7 @@ function createOffer(offer) {
 function createBookingCard(booking) {
   const card = document.createElement("div");
   card.className = "booking";
+  card.dataset.type = booking.type;
 
   const title = document.createElement("div");
   title.className = "booking-title";
@@ -634,7 +741,21 @@ function createBookingCard(booking) {
     card.appendChild(meta);
   }
 
-  (booking.offers || []).forEach((offer) => card.appendChild(createOffer(offer)));
+  if (booking.priceRange) {
+    const range = document.createElement("div");
+    range.className = "price-range";
+    range.textContent = `Prices: ${booking.priceRange}`;
+    card.appendChild(range);
+  }
+
+  if (booking.offers?.length) {
+    const offers = document.createElement("div");
+    offers.className = "offers";
+    offers.append(...booking.offers.map((offer) => createOffer(offer, booking.type)));
+    card.appendChild(offers);
+  }
+
+  if (!booking.links.length) return card;
 
   const links = document.createElement("div");
   links.className = "booking-links";
@@ -643,6 +764,74 @@ function createBookingCard(booking) {
   });
   card.appendChild(links);
   return card;
+}
+
+function appendFormatted(parent, text) {
+  const pattern = /\*\*(.+?)\*\*|\*([^\s*](?:[^*]*[^\s*])?)\*|`([^`]+)`/g;
+  let end = 0;
+  for (const match of text.matchAll(pattern)) {
+    parent.append(text.slice(end, match.index));
+    const part = document.createElement(match[1] ? "strong" : match[2] ? "em" : "code");
+    part.textContent = match[1] || match[2] || match[3];
+    parent.append(part);
+    end = match.index + match[0].length;
+  }
+  parent.append(text.slice(end));
+}
+
+// Shows the headings, lists and bold text of the AI. Everything is added as text, never as HTML.
+function renderAnswer(container, content) {
+  let block = null;
+  const add = (tag, text, parent = container) => {
+    const element = document.createElement(tag);
+    appendFormatted(element, text);
+    parent.appendChild(element);
+    return element;
+  };
+
+  content.split(/\r?\n/).forEach((rawLine) => {
+    const line = rawLine.replace(/^\s*>\s?/, "");
+    const heading = /^\s*(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+    const item = /^(\s*)(?:[-*•]|(\d{1,3})[.)])\s+(.+)$/.exec(line);
+
+    if (!line.trim() || /^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      block = null;
+    } else if (heading) {
+      add(heading[1].length === 1 ? "h3" : "h4", heading[2]);
+      block = null;
+    } else if (item) {
+      const tag = item[2] ? "ol" : "ul";
+      if (block?.localName !== tag) block = add(tag, "");
+      const li = add("li", item[3], block);
+      if (item[2]) li.value = Number(item[2]);
+      if (item[1].length > 1) li.className = "sub";
+    } else if (block?.localName === "p") {
+      block.append(document.createElement("br"));
+      appendFormatted(block, line);
+    } else {
+      block = add("p", line);
+    }
+  });
+}
+
+function appendWaiting() {
+  const msg = appendChat("assistant", "");
+  const dots = document.createElement("div");
+  dots.className = "chat-waiting";
+  dots.setAttribute("role", "status");
+  dots.setAttribute("aria-label", "The AI is writing");
+  dots.append(...[1, 2, 3].map(() => document.createElement("span")));
+  msg.firstChild.replaceChildren(dots);
+  return msg;
+}
+
+function scrollToLastMessage() {
+  const container = document.getElementById("chatMessages");
+  const last = container.lastElementChild;
+  if (!last) return;
+  // Long answers are read from the start.
+  container.scrollTop +=
+    last.getBoundingClientRect().top - container.getBoundingClientRect().top;
 }
 
 function appendChat(role, content, bookings) {
@@ -655,7 +844,9 @@ function appendChat(role, content, bookings) {
   bubble.className = "chat-bubble";
   const text = document.createElement("div");
   text.dir = "auto";
-  text.textContent = content;
+  text.className = "chat-text";
+  if (role === "user") text.textContent = content;
+  else renderAnswer(text, content);
   bubble.appendChild(text);
 
   (bookings || []).forEach((booking) =>
@@ -664,9 +855,8 @@ function appendChat(role, content, bookings) {
 
   msg.appendChild(bubble);
   container.appendChild(msg);
-  // Long answers are read from the start.
-  container.scrollTop +=
-    msg.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  scrollToLastMessage();
+  return msg;
 }
 
 async function loadTrips() {
@@ -751,6 +941,7 @@ function togglePanel(btn) {
 }
 
 async function clearChat() {
+  document.getElementById("chatStatus").textContent = "";
   if (!currentPlan) return;
 
   const confirmed = await showConfirmModal(
@@ -839,6 +1030,9 @@ function setStatus(msg, isError) {
   const status = document.getElementById("status");
   status.textContent = msg;
   status.classList.toggle("error", !!isError);
+  // The full screen chat covers the status line of the page.
+  document.getElementById("chatStatus").textContent =
+    isError && isChatOpen() ? msg : "";
 }
 
 function formatDate(value) {
@@ -889,6 +1083,8 @@ async function apiFetch(url, options) {
 }
 
 function showAuth() {
+  if (history.state?.chat) history.replaceState(null, "");
+  setChatOpen(false);
   document.getElementById("emailCard").hidden = true;
   document.getElementById("appLayout").hidden = true;
   document.getElementById("account").hidden = true;
@@ -1038,6 +1234,8 @@ async function start() {
     document.getElementById("accountName").textContent = data.username;
     document.getElementById("account").hidden = false;
     document.getElementById("appLayout").hidden = false;
+    if (history.state?.chat) history.replaceState(null, "");
+    fitChatInput();
     accountEmail = data.email;
     if (!accountEmail && !localStorage.getItem("email-later")) showEmailCard();
     loadTrips();
@@ -1068,8 +1266,7 @@ document.getElementById("emailCancelBtn").addEventListener("click", () => {
 });
 document.getElementById("newTripBtn").addEventListener("click", () => {
   startNewTrip();
-  document.getElementById("chatCard").scrollIntoView({ behavior: "smooth" });
-  document.getElementById("chatInput").focus({ preventScroll: true });
+  openChat();
 });
 document.getElementById("logoutBtn").addEventListener("click", logout);
 document
