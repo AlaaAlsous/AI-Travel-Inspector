@@ -64,8 +64,12 @@ skickas till modellen.
 - Låter dig planera en resa och få förslag i chatten innan du har några dokument.
 - Söker riktiga flyg, hotell och aktiviteter från chatten, med priser och länkar för att boka.
   För tåg, bussar, hyrbilar och restauranger visas en länk till en färdig sökning.
+- Läser andra priser på webbsidor, till exempel taxi och museibiljetter, och visar källorna.
+  När priserna varierar skrivs lägsta och högsta pris.
 - Ger förslag som passar det du har frågat om i dina andra resor.
-- Svarar på det språk du skriver på.
+- Svarar på det språk du skriver på, med rubriker, listor och färger.
+- Visar chatten i helskärm när du skriver. Gå tillbaka med pilen, **Esc** eller telefonens
+  bakåtknapp. På dator skickar **Enter** och **Skift+Enter** gör en ny rad.
 - Låter dig chatta om resan och rensa chatthistoriken.
 - Har konton där man loggar in med e-post eller användarnamn. Bara användarnamnet visas
   i appen, och varje användare ser bara sina egna resor.
@@ -271,6 +275,9 @@ AI Document Intelligence fyller du även i `DOCUMENT_ENDPOINT` och `DOCUMENT_KEY
 `LIVE_TRAVEL_SEARCH=off` stänger av sökningen hos Kiwi.com, trivago och Peek. Då visas bara
 länkar till sökningar. Är den tom är sökningen på.
 
+`WEB_SEARCH_MODEL` är modellen som läser priser på webbsidor. Är den tom används
+`openai/gpt-oss-20b` hos Groq, och ingen modell hos andra AI-tjänster. `off` stänger av det.
+
 Fyra valfria inställningar begränsar användningen. Är de tomma gäller värdena här:
 
 | Inställning | Standard | Gräns |
@@ -292,6 +299,7 @@ under [Deployment](#deployment).
   besvara chattfrågor.
 - Kiwi.com, trivago och Peek får bara orter, datum, antal vuxna, valuta, land och ett sökord.
   De får inget om kontot, chatten eller dokumenten.
+- När priser söks på webben skickar AI-tjänsten bara en kort sökfråga, till exempel om taxi i Rom.
 - AI-tjänsten får också korta utdrag ur användarens egna tidigare frågor och resor, så att
   förslagen passar. Andra användares resor skickas aldrig med. Tar man bort en resa används den
   inte längre.
@@ -313,8 +321,11 @@ under [Deployment](#deployment).
   igen. Resten av appen fungerar.
 - Varje anrop till AI-tjänsten räknas i `Data\ai-usage.json`: när en resa skapas
   eller byggs om och för varje chattfråga. En fråga som hittar flyg, hotell eller aktiviteter
-  räknas som två. Räkningen börjar om 00:00 UTC. När
-  gränsen är nådd fungerar resten av appen som vanligt.
+  räknas som två. Räkningen börjar om 00:00 UTC. När gränsen är nådd fungerar resten av appen
+  som vanligt.
+- Sökningen efter priser på webben räknas inte där, för den har en egen gräns hos Groq. Gratis
+  räcker den till ungefär tio sökningar per dygn för hela appen. Sedan säger chatten att priset
+  inte kunde läsas.
 - Sparade resor, med dokumenttext och chatt, får som standard ta högst 50 MB per användare
   och 5 GB för alla tillsammans.
 - Glömda lösenord kan inte återställas i appen.
