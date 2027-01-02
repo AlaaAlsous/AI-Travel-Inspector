@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AI_Travel_Inspector.Models;
@@ -67,6 +68,12 @@ public class LiveOffers(HttpClient http, IConfiguration configuration, ILogger<L
             flights = await GetFlightsAsync(arguments, token);
         }
 
+        booking.PriceRange = DescribeRange(
+            flights
+                .Where(flight => GetText(flight, "priceFormatted") != "")
+                .Select(flight => (flight.GetProperty("price").GetDouble(), GetText(flight, "priceFormatted"))),
+            "total",
+            "flights");
         var cheapest = flights.OrderBy(flight => flight.GetProperty("price").GetDouble()).Take(2);
         var fastest = flights.OrderBy(flight => flight.GetProperty("totalDurationSeconds").GetDouble()).Take(1);
 
@@ -113,10 +120,34 @@ public class LiveOffers(HttpClient http, IConfiguration configuration, ILogger<L
 
         var result = await CallAsync("https://mcp.trivago.com/mcp", tool, arguments, token);
         var hotels = GetData(result, "accommodations")
-            .Select(hotel => (Hotel: hotel, Deal: GetPublicDeal(hotel)))
-            .Where(x => x.Deal is not null)
-            .Select(x => (x.Hotel, Deal: x.Deal!.Value))
+            .Select(hotel => (Hotel: hotel, Deals: GetPublicDeals(hotel)))
+            .Where(x => x.Deals.Count > 0)
+            .Select(x => (x.Hotel, Deal: x.Deals[0], x.Deals))
             .ToList();
+        var name = booking.Search.Hotel;
+        var isNamed = false;
+        if (name != "")
+        {
+            var words = GetWords(name);
+            var named = hotels
+                .Select(x => (Item: x, Words: GetWords(GetText(x.Hotel, "accommodation_name"))))
+                .Where(x => x.Words.Count > 0 && (x.Words.IsSubsetOf(words) || words.IsSubsetOf(x.Words)))
+                .OrderBy(x => Math.Abs(x.Words.Count - words.Count))
+                .Select(x => x.Item)
+                .Take(1)
+                .ToList();
+            isNamed = named.Count == 1;
+            if (isNamed)
+                hotels = named;
+        }
+
+        // For one hotel the range is between the booking sites, else between the hotels.
+        booking.PriceRange = DescribeRange(
+            (isNamed ? hotels.SelectMany(x => x.Deals) : hotels.Select(x => x.Deal))
+                .Select(deal => GetText(deal, "price_per_stay"))
+                .Select(price => ((double)GetDigits(price), price)),
+            "total",
+            isNamed ? "booking sites" : "hotels");
         var ordered = hotels
             .OrderByDescending(x => GetNumber(GetText(x.Hotel, "review_rating")) >= GoodReview)
             .ThenBy(x => GetDigits(GetText(x.Deal, "price_per_stay")));
@@ -160,10 +191,12 @@ public class LiveOffers(HttpClient http, IConfiguration configuration, ILogger<L
         var result = await CallAsync("https://mcp.peek.com", "search_experiences", arguments, token);
         var matches = Regex.Matches(
             GetAllText(result),
-            @"^• (?<title>.+?)(?: - [^\n]*)?\n\s+ID: \S+\n(?:\s+Average Rating: (?<rating>[\d.]+)/5 \((?<reviews>\d+) reviews\)\n)?\s+Booking URL: (?<url>\S+)",
+            @"^• (?<title>.+?)(?: - [^\n]*)?\n\s+ID: (?<id>\w+)\n(?:\s+Average Rating: (?<rating>[\d.]+)/5 \((?<reviews>\d+) reviews\)\n)?\s+Booking URL: (?<url>\S+)",
             RegexOptions.Multiline);
 
-        return Collect(matches, match => new BookingOffer(
+        var ids = matches.DistinctBy(match => match.Groups["url"].Value)
+            .ToDictionary(match => match.Groups["url"].Value, match => match.Groups["id"].Value);
+        var offers = Collect(matches, match => new BookingOffer(
             match.Groups["title"].Value,
             match.Groups["rating"].Success
                 ? $"{GetNumber(match.Groups["rating"].Value).ToString("0.0", CultureInfo.InvariantCulture)}/5 ({match.Groups["reviews"].Value} reviews)"
@@ -171,6 +204,42 @@ public class LiveOffers(HttpClient http, IConfiguration configuration, ILogger<L
             "",
             "Peek",
             match.Groups["url"].Value), "peek.com");
+        var prices = await Task.WhenAll(offers.Select(offer => GetActivityPriceAsync(ids[offer.Url], token)));
+        booking.PriceRange = DescribeRange(
+            prices.Where(price => price != "").Select(price => (GetNumber(price.Split(' ')[1].Replace(",", "")), price)),
+            "",
+            "tours shown");
+        return offers.Zip(prices, (offer, price) => offer with { Price = price == "" ? "" : $"from {price}" }).ToList();
+    }
+
+    private async Task<string> GetActivityPriceAsync(string id, CancellationToken token)
+    {
+        try
+        {
+            var result = await CallAsync("https://mcp.peek.com", "experience_details", new() { ["id"] = id }, token);
+            var match = Regex.Match(GetAllText(result), @"\*\*Price:\*\* (?<price>[A-Z]{3} \d[\d,]*(?:\.\d+)?)");
+            return match.Groups["price"].Value;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException
+            or InvalidOperationException or KeyNotFoundException or IOException)
+        {
+            logger.LogWarning(ex, "Could not read the price of an activity");
+            return "";
+        }
+    }
+
+    // Without accents, so that "Grand Hôtel" and "Hotel Grand" are the same name.
+    private static HashSet<string> GetWords(string name)
+        => Regex.Matches(Regex.Replace(name.Normalize(NormalizationForm.FormD), @"\p{M}", "").ToLowerInvariant(), @"\w+")
+            .Select(match => match.Value)
+            .ToHashSet();
+
+    private static string? DescribeRange(IEnumerable<(double Amount, string Text)> prices, string unit, string kind)
+    {
+        var ordered = prices.Where(price => price.Amount is > 0 and < long.MaxValue).OrderBy(price => price.Amount).ToList();
+        return ordered.Count < 2 || ordered[0].Amount == ordered[^1].Amount
+            ? null
+            : $"{ordered[0].Text} – {ordered[^1].Text} {unit}".TrimEnd() + $" ({ordered.Count} {kind})";
     }
 
     private async Task<string?> FindRegionAsync(string place, CancellationToken token)
@@ -274,13 +343,13 @@ public class LiveOffers(HttpClient http, IConfiguration configuration, ILogger<L
     }
 
     // A price for trivago members only would be wrong for everyone else.
-    private static JsonElement? GetPublicDeal(JsonElement hotel)
+    private static List<JsonElement> GetPublicDeals(JsonElement hotel)
         => hotel.GetProperty("deals").EnumerateArray()
             .Where(deal => !deal.TryGetProperty("price_attributes", out var attributes)
                 || attributes.ValueKind != JsonValueKind.Array
                 || attributes.EnumerateArray().All(attribute => GetText(attribute, "id") != "trivagoMemberExclusive"))
-            .Cast<JsonElement?>()
-            .FirstOrDefault();
+            .OrderBy(deal => GetDigits(GetText(deal, "price_per_stay")))
+            .ToList();
 
     private static string GetText(JsonElement element, string name)
         => element.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String or JsonValueKind.Number

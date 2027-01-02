@@ -30,6 +30,9 @@ builder.Services.AddSingleton<GenerativeAiService>();
 builder.Services.AddHttpClient<LiveOffers>(client => client.MaxResponseContentBufferSize = 5 * 1024 * 1024)
     .UseSocketsHttpHandler((handler, _) => handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5))
     .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+builder.Services.AddHttpClient<WebPrices>(client => client.MaxResponseContentBufferSize = 5 * 1024 * 1024)
+    .UseSocketsHttpHandler((handler, _) => handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5))
+    .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
 builder.Services.AddSingleton<ITravelRepository, JsonTravelRepository>();
 builder.Services.AddSingleton<IUserRepository, JsonUserRepository>();
 builder.Services.AddSingleton<IAiUsageRepository, JsonAiUsageRepository>();

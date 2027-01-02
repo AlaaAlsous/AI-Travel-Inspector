@@ -14,11 +14,16 @@ public class BookingSuggestion
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<BookingOffer>? Offers { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PriceRange { get; set; }
+
     [JsonIgnore]
     public PlaceSearch Search { get; set; } = new();
 }
 
 public record BookingOffer(string Title, string Details, string Price, string Site, string Url);
+
+public record PriceQuestion(string? Title, string? Query);
 
 public record PlaceSearch(
     string From = "",
@@ -37,7 +42,7 @@ public record PlaceSearch(
 
 public record BookingLink(string Site, string Url);
 
-public record ChatAnswer(string Text, List<BookingSuggestion> Bookings, string? Language = null)
+public record ChatAnswer(string Text, List<BookingSuggestion> Bookings, string? Language = null, PriceQuestion? Prices = null)
 {
     public ChatTurn ToTurn() => new()
     {
