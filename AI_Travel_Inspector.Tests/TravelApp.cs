@@ -27,12 +27,14 @@ public class TravelApp : WebApplicationFactory<Program>
 
     public string AdminKey { get; init; } = "";
     public int AdminPort { get; init; }
+    public string WebSearchModel { get; init; } = "test-search";
     public FakeTravelSites TravelSites { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("ADMIN_API_KEY", AdminKey);
         builder.UseSetting("ADMIN_API_PORT", AdminPort.ToString());
+        builder.UseSetting("WEB_SEARCH_MODEL", WebSearchModel);
         builder.UseContentRoot(_directory);
         builder.ConfigureLogging(logging => logging.ClearProviders());
         builder.ConfigureTestServices(services =>

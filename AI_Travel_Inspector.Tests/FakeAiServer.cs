@@ -23,10 +23,24 @@ public class FakeAiServer : IAsyncDisposable
         _app = builder.Build();
         _app.MapPost("/chat/completions", async (HttpContext context) =>
         {
-            Interlocked.Increment(ref _calls);
             var request = await new StreamReader(context.Request.Body).ReadToEndAsync();
+            if (request.Contains("browser_search"))
+            {
+                WebSearches.Enqueue(request);
+                if (WebSearches.Count == 1 && IsWebSearchBusyOnce)
+                {
+                    context.Response.Headers.RetryAfter = "1";
+                    return Results.StatusCode(429);
+                }
+
+                return WebSearchMessage is null
+                    ? Results.StatusCode(429)
+                    : Results.Text($$"""{"choices":[{"message":{{WebSearchMessage}}}]}""", "application/json");
+            }
+
             LastRequest = request;
             Requests.Enqueue(request);
+            Interlocked.Increment(ref _calls);
             if (BeforeAnswer is not null)
                 await BeforeAnswer();
             if (FailureStatus is not null)
@@ -52,6 +66,9 @@ public class FakeAiServer : IAsyncDisposable
 
     public int Calls => _calls;
     public ConcurrentQueue<string> Requests { get; } = new();
+    public ConcurrentQueue<string> WebSearches { get; } = new();
+    public bool IsWebSearchBusyOnce { get; set; }
+    public string? WebSearchMessage { get; set; }
     public ConcurrentQueue<string> Answers { get; } = new();
     public string LastRequest { get; private set; } = "";
     public int? FailureStatus { get; set; }

@@ -56,7 +56,7 @@ public class BookingTests : IAsyncLifetime
 
         var turn = await AskAsync("Rome in March");
 
-        Assert.Equal("Take Air One", turn.GetProperty("content").GetString());
+        Assert.Equal("**Take** Air One", turn.GetProperty("content").GetString());
         Assert.Contains("Air One, Air Two", _ai.LastRequest);
         Assert.Contains("1000 SEK total", _ai.LastRequest);
         Assert.Equal(2, _ai.Calls);
@@ -95,6 +95,7 @@ public class BookingTests : IAsyncLifetime
         Assert.Equal(
             ["Good And Fair", "Good But Dear", "Cheap But Bad"],
             offers.Select(offer => offer.GetProperty("title").GetString()));
+        Assert.Contains("PRICE RANGE: 700 kr \u2013 14 000 kr total (3 hotels)", JsonDocument.Parse(_ai.LastRequest).RootElement.GetProperty("messages")[1].GetProperty("content").GetString());
         Assert.Equal("1 000 kr/night, 7 000 kr total", offers[0].GetProperty("price").GetString());
     }
 
@@ -107,6 +108,44 @@ public class BookingTests : IAsyncLifetime
         Assert.NotEmpty(GetOffers(await AskAsync("Hotel in Rome")));
 
         Assert.Equal("Rome, Italy", Assert.Single(_app.TravelSites.Searches).Arguments.GetProperty("query").GetString());
+    }
+
+    [Theory]
+    [InlineData("Hotel", 2)]
+    [InlineData("Flight", 1)]
+    public async Task HotelTheAiForgot_IsSearchedForWithTheDatesOfTheFlight(string wanted, int count)
+    {
+        _app.TravelSites.Results["trivago-accommodation-search"] = Hotels;
+        _ai.Answers.Enqueue(JsonSerializer.Serialize(
+            new { answer = "Draft", wanted = new[] { wanted }, bookings = new[] { Search("Flight") } }));
+
+        var bookings = (await AskAsync("Flight and hotel")).GetProperty("bookings").EnumerateArray().ToList();
+
+        Assert.Equal(count, bookings.Count);
+        if (count == 2)
+        {
+            Assert.Equal("Rome, Italy", bookings[1].GetProperty("title").GetString());
+            Assert.Equal("2030-03-17", bookings[1].GetProperty("endDate").GetString());
+            Assert.Equal(3, bookings[1].GetProperty("offers").GetArrayLength());
+        }
+    }
+
+    [Fact]
+    public async Task HotelTheAiForgot_EndsWithTheFlightHome()
+    {
+        var there = new { type = "Flight", from = "Stockholm", to = "Rome", startDate = "2030-03-10" };
+        var back = new { type = "Flight", from = "Rome", to = "Stockholm", startDate = "2030-03-17" };
+        var wanted = new[] { "Flight", "Hotel" };
+        _ai.Answers.Enqueue(JsonSerializer.Serialize(new { answer = "A", wanted, bookings = new[] { there, back } }));
+        _ai.Answers.Enqueue(JsonSerializer.Serialize(new { answer = "A", wanted, bookings = new[] { back } }));
+
+        var hotel = (await AskAsync("Two flights and a hotel")).GetProperty("bookings").EnumerateArray().Last();
+        var onlyHome = (await AskAsync("A flight home and a hotel")).GetProperty("bookings").EnumerateArray();
+
+        Assert.Equal("Hotel", hotel.GetProperty("type").GetString());
+        Assert.Equal("Rome", hotel.GetProperty("title").GetString());
+        Assert.Equal("2030-03-17", hotel.GetProperty("endDate").GetString());
+        Assert.Equal("Flight", Assert.Single(onlyHome).GetProperty("type").GetString());
     }
 
     [Fact]
@@ -125,13 +164,141 @@ public class BookingTests : IAsyncLifetime
                 },
             },
         });
+        _app.TravelSites.Results["experience_details"] = """{"content":[{"type":"text","text":"**Price:** USD 1,115.00"}]}""";
         _ai.Answers.Enqueue(Answer("Draft", Search("Activity")));
 
         var offers = GetOffers(await AskAsync("Food tour"));
 
         Assert.Equal(["Food Tour: Wine", "New Tour"], offers.Select(offer => offer.GetProperty("title").GetString()));
+        Assert.Equal("from USD 1,115.00", offers[0].GetProperty("price").GetString());
         Assert.Equal("4.7/5 (52 reviews)", offers[0].GetProperty("details").GetString());
     }
+
+    [Fact]
+    public async Task OtherPrices_AreReadOnTheWebAndOnlyFromOpenedPages()
+    {
+        _ai.IsWebSearchBusyOnce = true;
+        _ai.WebSearchMessage = JsonSerializer.Serialize(new
+        {
+            content = "€18.00 | Ticket | official site | https://colosseo.it/en/tickets/【1†L1-L2】\n"
+                + "26,50 EUR | ticket | other site | https://colosseo.it/en/tickets/\n"
+                + "€30 for 1-4 people | Group | a guide | https://colosseo.it/en/tickets/\n"
+                + "1 150 kr | Taxi | | https://taxi.example/fares_(rome)\n"
+                + "€1 | Made up | | https://never-opened.example/\nfree text without a price",
+            executed_tools = new object[]
+            {
+                new { name = "browser.search", output = "L1: URL: https://exa.ai/search?q=x" },
+                new { name = "browser.open", output = "L0: \nL1: URL: https://colosseo.it/en/tickets/\nL2: 18" },
+                new { name = "browser.open", output = "L0: \nL1: URL: https://taxi.example/Fares_(Rome)\nL2: 1" },
+            },
+        });
+        _ai.Answers.Enqueue(PriceAnswer());
+        _ai.Answers.Enqueue("Between 18 and 26 euro");
+
+        var turn = await AskAsync("Vad kostar Colosseum?");
+
+        Assert.Equal("Between 18 and 26 euro", turn.GetProperty("content").GetString());
+        var booking = Assert.Single(turn.GetProperty("bookings").EnumerateArray());
+        Assert.Equal("Price", booking.GetProperty("type").GetString());
+        Assert.Equal("Biljett", booking.GetProperty("title").GetString());
+        Assert.Equal("Ticket: 18 – 26.5 €", booking.GetProperty("priceRange").GetString());
+        Assert.Contains("Ticket: 18 – 26.5 €", JsonDocument.Parse(_ai.LastRequest).RootElement.GetProperty("messages")[1].GetProperty("content").GetString());
+        Assert.Equal(4, GetOffers(turn).Count);
+        var offer = GetOffers(turn)[0];
+        Assert.Equal("Ticket: official site", offer.GetProperty("title").GetString());
+        Assert.StartsWith("Read on ", offer.GetProperty("details").GetString());
+        Assert.Equal("€18.00", offer.GetProperty("price").GetString());
+        Assert.Equal("colosseo.it", offer.GetProperty("site").GetString());
+        Assert.Equal("https://colosseo.it/en/tickets/", offer.GetProperty("url").GetString());
+        Assert.Equal(2, _ai.WebSearches.Count);
+        Assert.All(_ai.WebSearches, search => Assert.DoesNotContain("Vad kostar", search));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("""{"content":null}""")]
+    [InlineData("""{"content":"€1 | x | https://a.example"}""")]
+    public async Task FailedPriceSearch_IsToldToTheUser(string? message)
+    {
+        _ai.WebSearchMessage = message;
+        _ai.Answers.Enqueue(PriceAnswer());
+        _ai.Answers.Enqueue("No price right now");
+
+        var turn = await AskAsync("Vad kostar Colosseum?");
+
+        Assert.Contains("could not be read on the web right now", _ai.LastRequest);
+        Assert.Equal("No price right now", turn.GetProperty("content").GetString());
+        Assert.False(turn.TryGetProperty("bookings", out _));
+        Assert.Single(_ai.WebSearches);
+    }
+
+    [Fact]
+    public async Task OneHotel_ShowsThePricesOfTheBookingSites()
+    {
+        _app.TravelSites.Results["trivago-accommodation-search"] = """
+            {"structuredContent":{"accommodations":[{"accommodation_name":"Other Hotel","hotel_rating":3,"review_rating":"9.0","review_count":"9","distance":"",
+             "deals":[{"advertiser":"A","price_per_night":"100 kr","price_per_stay":"700 kr","deal_url":"https://www.trivago.se/3"}]},
+            {"accommodation_name":"One Hôtel","hotel_rating":3,"review_rating":"8.0","review_count":"9","distance":"",
+             "deals":[{"advertiser":"B","price_per_night":"2 000 kr","price_per_stay":"14 000 kr","deal_url":"https://www.trivago.se/2"},
+                      {"advertiser":"A","price_per_night":"1 000 kr","price_per_stay":"7 000 kr","deal_url":"https://www.trivago.se/1"}]}]}}
+            """;
+        _ai.Answers.Enqueue(Answer("Draft", Search("Hotel", what: "Hotel One")));
+
+        var booking = Assert.Single((await AskAsync("Hotel One")).GetProperty("bookings").EnumerateArray());
+
+        Assert.Equal("7 000 kr – 14 000 kr total (2 booking sites)", booking.GetProperty("priceRange").GetString());
+        Assert.Equal("https://www.trivago.se/1", booking.GetProperty("offers")[0].GetProperty("url").GetString());
+    }
+
+    [Theory]
+    [InlineData("OFF")]
+    [InlineData("")]
+    public async Task PriceSearchThatIsOff_DoesNotPromiseAnything(string model)
+    {
+        await using var app = new TravelApp(_directory, _ai.Address, new UsageLimits(), _time) { WebSearchModel = model };
+        var client = await app.RegisterAsync("carin");
+        _ai.Answers.Enqueue(PriceAnswer());
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/travel/chat", new { message = "Taxi?" })).StatusCode);
+
+        Assert.Empty(_ai.WebSearches);
+        Assert.Equal(1, _ai.Calls);
+        Assert.Contains("You cannot look up what other things cost", _ai.LastRequest);
+    }
+
+    [Theory]
+    [InlineData("250 kr", "400 kr", "250 – 400 kr")]
+    [InlineData("250 kr", "400 NOK", "250 – 400 NOK")]
+    [InlineData("JOD 2.500", "JOD 4.000", "2.5 – 4 JOD")]
+    [InlineData("€1,250.50", "1.300 EUR", "1250.5 – 1300 €")]
+    [InlineData("695‑775 SEK", "1 300 kr", "695 – 1300 SEK")]
+    [InlineData("€20", "from €60", null)]
+    [InlineData("€20", "€30 for 1-4 people", null)]
+    [InlineData("€20", "$30", null)]
+    [InlineData("€20", "€20.00", null)]
+    public async Task PriceRange_IsOnlyGivenForPricesThatCanBeCompared(string first, string second, string? range)
+    {
+        _ai.WebSearchMessage = JsonSerializer.Serialize(new
+        {
+            content = $"{first} | Taxi | a | https://a.example/\n{second} | Taxi | b | https://a.example/",
+            executed_tools = new[] { new { name = "browser.open", output = "L1: URL: https://a.example/" } },
+        });
+        _ai.Answers.Enqueue(PriceAnswer());
+        _ai.Answers.Enqueue("Written");
+
+        var booking = Assert.Single((await AskAsync("Taxi?")).GetProperty("bookings").EnumerateArray());
+
+        Assert.Equal(2, booking.GetProperty("offers").GetArrayLength());
+        Assert.Equal(range is null ? null : $"Taxi: {range}", booking.TryGetProperty("priceRange", out var found) ? found.GetString() : null);
+    }
+
+    private static string PriceAnswer()
+        => JsonSerializer.Serialize(new
+        {
+            answer = "Draft",
+            bookings = Array.Empty<object>(),
+            prices = new { title = "Biljett", query = "Colosseum ticket price 2030" },
+        });
 
     [Fact]
     public async Task SiteThatIsDown_LeavesTheAnswerAndTheLinks()
